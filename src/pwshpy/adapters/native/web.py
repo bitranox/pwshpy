@@ -103,9 +103,15 @@ _READ_STEP = 65536
 class _BodyStream(Protocol):
     """What a response body is read through: an ``HTTPResponse`` or the ``HTTPError`` carrying one."""
 
-    def read(self, amt: int | None = ..., /) -> bytes:
-        """Read up to ``amt`` bytes, or everything when ``amt`` is None."""
+    def read(self, amt: int = ..., /) -> bytes:
+        """Read up to ``amt`` bytes, or the whole body when ``amt`` is left out.
+
+        Typed ``int`` and never ``None``: ``HTTPError.read`` takes only an int, and the capped
+        and uncapped reads here pass one or nothing.
+        """
         ...
+
+
 #: How many characters of that body the error message carries at most.
 _EXCERPT_CHARS = 200
 

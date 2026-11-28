@@ -188,7 +188,9 @@ def test_the_cli_refuses_a_max_output_bytes_below_one_as_a_usage_error(
 ) -> None:
     """--max-output-bytes 0 is a usage error (exit 2), like an out-of-range --timeout, and starts nothing."""
     result = cli_runner.invoke(
-        cli, ["exec", "--max-output-bytes", "0", "--", "pwshpy-definitely-not-a-real-binary-xyz"], obj=production_factory
+        cli,
+        ["exec", "--max-output-bytes", "0", "--", "pwshpy-definitely-not-a-real-binary-xyz"],
+        obj=production_factory,
     )
     assert result.exit_code == 2, result.output
     assert "--max-output-bytes" in result.output

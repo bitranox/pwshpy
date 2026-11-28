@@ -38,34 +38,38 @@ _STOPPED_STATES = frozenset({ActiveState.INACTIVE, ActiveState.FAILED})
 
 #: systemd ActiveState -> canonical ServiceState (Windows has no failed/reloading, mapped to nearest).
 #: Every named state has a row (a test pins it); only the fallback UNKNOWN is left to the default.
-_ACTIVE_STATE: Mapping[ActiveState, ServiceState] = MappingProxyType({
-    ActiveState.ACTIVE: ServiceState.RUNNING,
-    ActiveState.INACTIVE: ServiceState.STOPPED,
-    ActiveState.FAILED: ServiceState.STOPPED,
-    ActiveState.ACTIVATING: ServiceState.START_PENDING,
-    ActiveState.DEACTIVATING: ServiceState.STOP_PENDING,
-    ActiveState.RELOADING: ServiceState.CONTINUE_PENDING,
-    # systemd documents both: maintenance is inactive with a cleanup running, refreshing is
-    # active while extension images refresh, the same in-place change as reloading.
-    ActiveState.MAINTENANCE: ServiceState.STOPPED,
-    ActiveState.REFRESHING: ServiceState.CONTINUE_PENDING,
-})
+_ACTIVE_STATE: Mapping[ActiveState, ServiceState] = MappingProxyType(
+    {
+        ActiveState.ACTIVE: ServiceState.RUNNING,
+        ActiveState.INACTIVE: ServiceState.STOPPED,
+        ActiveState.FAILED: ServiceState.STOPPED,
+        ActiveState.ACTIVATING: ServiceState.START_PENDING,
+        ActiveState.DEACTIVATING: ServiceState.STOP_PENDING,
+        ActiveState.RELOADING: ServiceState.CONTINUE_PENDING,
+        # systemd documents both: maintenance is inactive with a cleanup running, refreshing is
+        # active while extension images refresh, the same in-place change as reloading.
+        ActiveState.MAINTENANCE: ServiceState.STOPPED,
+        ActiveState.REFRESHING: ServiceState.CONTINUE_PENDING,
+    }
+)
 #: systemd UnitFileState -> ServiceStartType (static/indirect/... have no exact Windows twin -> Manual).
 #: alias (a symlink whose start type is its target's), bad and the fallback have no row and read as
 #: UNKNOWN; "" (no unit file state at all) reads as None. A test pins the key set.
-_UNIT_FILE_STATE: Mapping[UnitFileState, ServiceStartType] = MappingProxyType({
-    UnitFileState.ENABLED: ServiceStartType.AUTOMATIC,
-    UnitFileState.ENABLED_RUNTIME: ServiceStartType.AUTOMATIC,
-    UnitFileState.DISABLED: ServiceStartType.DISABLED,
-    UnitFileState.MASKED: ServiceStartType.DISABLED,
-    UnitFileState.MASKED_RUNTIME: ServiceStartType.DISABLED,
-    UnitFileState.STATIC: ServiceStartType.MANUAL,
-    UnitFileState.INDIRECT: ServiceStartType.MANUAL,
-    UnitFileState.GENERATED: ServiceStartType.MANUAL,
-    UnitFileState.TRANSIENT: ServiceStartType.MANUAL,
-    UnitFileState.LINKED: ServiceStartType.MANUAL,
-    UnitFileState.LINKED_RUNTIME: ServiceStartType.MANUAL,
-})
+_UNIT_FILE_STATE: Mapping[UnitFileState, ServiceStartType] = MappingProxyType(
+    {
+        UnitFileState.ENABLED: ServiceStartType.AUTOMATIC,
+        UnitFileState.ENABLED_RUNTIME: ServiceStartType.AUTOMATIC,
+        UnitFileState.DISABLED: ServiceStartType.DISABLED,
+        UnitFileState.MASKED: ServiceStartType.DISABLED,
+        UnitFileState.MASKED_RUNTIME: ServiceStartType.DISABLED,
+        UnitFileState.STATIC: ServiceStartType.MANUAL,
+        UnitFileState.INDIRECT: ServiceStartType.MANUAL,
+        UnitFileState.GENERATED: ServiceStartType.MANUAL,
+        UnitFileState.TRANSIENT: ServiceStartType.MANUAL,
+        UnitFileState.LINKED: ServiceStartType.MANUAL,
+        UnitFileState.LINKED_RUNTIME: ServiceStartType.MANUAL,
+    }
+)
 
 
 def to_service_state(active_state: ActiveState) -> ServiceState:

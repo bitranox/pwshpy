@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-11-29
+
 ### Added
 
 - `ps.invoke_web_request(..., max_bytes=N)` and `ps.invoke_rest_method(..., max_bytes=N)` (CLI

@@ -285,7 +285,9 @@ ps.download_file("https://host/big.iso", "big.iso")  # copies to disk in chunks;
 ```
 
 Those are defaults, not fixed: `write_text` and `write_text_stream` take `encoding="utf-8"`,
-`newline="\n"` (every CRLF, CR and LF in the text becomes it; pass `"\r\n"` for CRLF) and
+`newline=LineEnding.LF` (every CRLF, CR and LF in the text becomes it; pass `LineEnding.CRLF` or
+`"\r\n"` for CRLF, `LineEnding.CR` or `"\r"` for CR; any other value raises `ConfigurationError`
+before the file is opened) and
 `bom=False` (True prepends the encoding's byte-order mark). `write_records` writes one JSON object
 per line by default; `jsonl=False` writes a single JSON array instead, still UTF-8 without a BOM.
 

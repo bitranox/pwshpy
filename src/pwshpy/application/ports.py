@@ -22,6 +22,7 @@ from ..domain.enums import (
     DeployTarget,
     FileItemType,
     KnownFolder,
+    LineEnding,
     OutputFormat,
     RegistryValueType,
     ServiceStartType,
@@ -177,7 +178,7 @@ class TextWriter(Protocol):
     """Write text to a file with a predictable encoding/BOM/newline (native, UTF-8-no-BOM default)."""
 
     def __call__(
-        self, path: str | Path, text: str, *, encoding: str = ..., newline: str = ..., bom: bool = ...
+        self, path: str | Path, text: str, *, encoding: str = ..., newline: LineEnding = ..., bom: bool = ...
     ) -> Path: ...
 
 
@@ -191,7 +192,13 @@ class TextStreamWriter(Protocol):
     """Stream text chunks to a file with a predictable encoding, memory-bounded (native)."""
 
     def __call__(
-        self, path: str | Path, chunks: Iterable[str], *, encoding: str = ..., newline: str = ..., bom: bool = ...
+        self,
+        path: str | Path,
+        chunks: Iterable[str],
+        *,
+        encoding: str = ...,
+        newline: LineEnding = ...,
+        bom: bool = ...,
     ) -> Path: ...
 
 

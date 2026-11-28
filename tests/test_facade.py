@@ -27,6 +27,7 @@ from pwshpy.domain.enums import (
     FileItemType,
     ImageArchitecture,
     KnownFolder,
+    LineEnding,
     RegistryHive,
     RegistryValueType,
     ServiceKind,
@@ -228,10 +229,20 @@ class _FakeWriters:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
+        #: The newline objects the writers received, kept apart from ``calls`` so a test can
+        #: assert identity: a plain "\r\n" compares equal to LineEnding.CRLF but is not it.
+        self.newlines: list[object] = []
 
     def write_text(
-        self, path: str | Path, text: str, *, encoding: str = "utf-8", newline: str = "\n", bom: bool = False
+        self,
+        path: str | Path,
+        text: str,
+        *,
+        encoding: str = "utf-8",
+        newline: LineEnding = LineEnding.LF,
+        bom: bool = False,
     ) -> Path:
+        self.newlines.append(newline)
         self.calls.append(("text", str(path), text, encoding, str(bom)))
         return Path(path)
 
@@ -245,9 +256,10 @@ class _FakeWriters:
         chunks: Iterable[str],
         *,
         encoding: str = "utf-8",
-        newline: str = "\n",
+        newline: LineEnding = LineEnding.LF,
         bom: bool = False,
     ) -> Path:
+        self.newlines.append(newline)
         self.calls.append(("stream", str(path), "".join(chunks), newline))
         return Path(path)
 
@@ -1178,6 +1190,9 @@ def test_injected_exec_and_writer_adapters(injected: _InjectedPs) -> None:
         ("records", "recs.jsonl", "True"),
         ("stream", "s.txt", "a\nb\n", "\r\n"),
     ]
+    # The plain strings arrive converted: the adapters get the members, never the raw text.
+    assert injected.writers.newlines == [LineEnding.LF, LineEnding.CRLF]
+    assert all(type(newline) is LineEnding for newline in injected.writers.newlines)
 
 
 @pytest.mark.os_agnostic

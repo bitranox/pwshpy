@@ -139,7 +139,7 @@ from ..application.ports import (
     WindowsUpdateSource,
 )
 from ..domain.cim_methods import CimArgumentValue
-from ..domain.enums import AceType, FileItemType, KnownFolder, RegistryValueType, ServiceStartType
+from ..domain.enums import AceType, FileItemType, KnownFolder, LineEnding, RegistryValueType, ServiceStartType
 from ..domain.errors import ConfigurationError, ElevationRequiredError, NativeCallError, PlatformUnsupportedError
 from ..domain.packing import DEFAULT_PACK_OPTIONS, PackOptions
 from ..domain.pipeline import Pipeline
@@ -2132,7 +2132,13 @@ class Ps:
         return self._script_unpacker(source, dest, force=force)
 
     def write_text(
-        self, path: str | Path, text: str, *, encoding: str = "utf-8", newline: str = "\n", bom: bool = False
+        self,
+        path: str | Path,
+        text: str,
+        *,
+        encoding: str = "utf-8",
+        newline: LineEnding | str = LineEnding.LF,
+        bom: bool = False,
     ) -> Path:
         """Write text to a file with a predictable encoding/BOM/newline (native, portable).
 
@@ -2144,14 +2150,17 @@ class Ps:
             text: The text to write.
             encoding: The text encoding (default ``"utf-8"``); a BOM is written only with
                 ``bom``, whichever spelling of a UTF-16/32 codec is named.
-            newline: The line terminator every CRLF, CR and LF is turned into (default ``"\\n"``;
-                ``"\\r\\n"`` for CRLF).
+            newline: The line terminator every CRLF, CR and LF is turned into: a
+                :class:`~pwshpy.domain.enums.LineEnding` or its value string (default
+                :attr:`~pwshpy.domain.enums.LineEnding.LF`; ``LineEnding.CRLF`` or ``"\\r\\n"`` for CRLF).
             bom: Prepend the encoding's byte-order mark (default False).
 
         Returns:
             The :class:`~pathlib.Path` written.
 
         Raises:
+            ConfigurationError: ``newline`` is neither a ``LineEnding`` nor the value of one; nothing
+                is written.
             NativeCallError: ``encoding`` names no text encoding, the text cannot be written in
                 it (nothing is written then), or the file cannot be written (a
                 :class:`NativeAccessDeniedError` when access is denied).
@@ -2160,7 +2169,8 @@ class Ps:
             >>> callable(build_ps().write_text)
             True
         """
-        return self._text_writer(path, text, encoding=encoding, newline=newline, bom=bom)
+        line_end = _enum_arg(LineEnding, newline, name="newline")
+        return self._text_writer(path, text, encoding=encoding, newline=line_end, bom=bom)
 
     def write_text_stream(
         self,
@@ -2168,7 +2178,7 @@ class Ps:
         chunks: Iterable[str],
         *,
         encoding: str = "utf-8",
-        newline: str = "\n",
+        newline: LineEnding | str = LineEnding.LF,
         bom: bool = False,
     ) -> Path:
         """Stream text chunks to a file with the same predictable encoding as :meth:`write_text`.
@@ -2183,14 +2193,17 @@ class Ps:
                 becomes one line end.
             encoding: The text encoding (default ``"utf-8"``); a BOM is written only with
                 ``bom``, whichever spelling of a UTF-16/32 codec is named.
-            newline: The line terminator every CRLF, CR and LF is turned into (default ``"\\n"``;
-                ``"\\r\\n"`` for CRLF).
+            newline: The line terminator every CRLF, CR and LF is turned into: a
+                :class:`~pwshpy.domain.enums.LineEnding` or its value string (default
+                :attr:`~pwshpy.domain.enums.LineEnding.LF`; ``LineEnding.CRLF`` or ``"\\r\\n"`` for CRLF).
             bom: Prepend the encoding's byte-order mark (default False).
 
         Returns:
             The :class:`~pathlib.Path` written.
 
         Raises:
+            ConfigurationError: ``newline`` is neither a ``LineEnding`` nor the value of one; the
+                file is not opened.
             NativeCallError: ``encoding`` names no text encoding, a chunk cannot be written in
                 it, or the file cannot be opened or written (a :class:`NativeAccessDeniedError`
                 when access is denied); the chunks before a failure stay written. An error the
@@ -2201,7 +2214,8 @@ class Ps:
             >>> callable(build_ps().write_text_stream)
             True
         """
-        return self._text_stream_writer(path, chunks, encoding=encoding, newline=newline, bom=bom)
+        line_end = _enum_arg(LineEnding, newline, name="newline")
+        return self._text_stream_writer(path, chunks, encoding=encoding, newline=line_end, bom=bom)
 
     def write_records(self, path: str | Path, records: Iterable[PSRecord], *, jsonl: bool = True) -> Path:
         """Write typed records to a file as UTF-8 JSON/JSONL, never a BOM (native, portable).

@@ -26,6 +26,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import BinaryIO
 
+from ...domain.enums import LineEnding
 from ...domain.errors import NativeCallError
 from ...domain.records import PSRecord
 from .marshal import native_error
@@ -61,7 +62,7 @@ def write_text(
     text: str,
     *,
     encoding: str = "utf-8",
-    newline: str = "\n",
+    newline: LineEnding = LineEnding.LF,
     bom: bool = False,
 ) -> Path:
     """Write ``text`` to ``path`` with a fully predictable encoding, BOM, and newline.
@@ -74,7 +75,8 @@ def write_text(
         path: Destination file path.
         text: The text to write.
         encoding: Text encoding (default ``"utf-8"``).
-        newline: The line terminator to emit (default ``"\\n"``; pass ``"\\r\\n"`` for CRLF).
+        newline: The line terminator to emit (default :attr:`LineEnding.LF`; pass
+            :attr:`LineEnding.CRLF` for CRLF).
         bom: Whether to prepend a byte-order mark (default ``False`` - never a BOM).
 
     Returns:
@@ -108,7 +110,7 @@ def write_text_stream(
     chunks: Iterable[str],
     *,
     encoding: str = "utf-8",
-    newline: str = "\n",
+    newline: LineEnding = LineEnding.LF,
     bom: bool = False,
 ) -> Path:
     """Stream text ``chunks`` to ``path`` with the same predictable encoding as :func:`write_text`.
@@ -122,7 +124,7 @@ def write_text_stream(
         path: Destination file path.
         chunks: An iterable of text pieces (e.g. ``sys.stdin``, consumed lazily).
         encoding: Text encoding (default ``"utf-8"``).
-        newline: The line terminator to emit (default ``"\\n"``).
+        newline: The line terminator to emit (default :attr:`LineEnding.LF`).
         bom: Whether to prepend a byte-order mark (default ``False``).
 
     Returns:
@@ -202,15 +204,15 @@ def _bomless_codec(encoding: str) -> str:
     return _BOMLESS_CODEC.get(name, name)
 
 
-def _normalize_newlines(text: str, newline: str) -> str:
+def _normalize_newlines(text: str, newline: LineEnding) -> str:
     """Turn every CRLF, CR and LF in ``text`` into ``newline``.
 
     Example:
-        >>> _normalize_newlines("a\\r\\nb\\rc\\n", "\\r\\n")
+        >>> _normalize_newlines("a\\r\\nb\\rc\\n", LineEnding.CRLF)
         'a\\r\\nb\\r\\nc\\r\\n'
     """
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    return normalized if newline == "\n" else normalized.replace("\n", newline)
+    return normalized if newline is LineEnding.LF else normalized.replace("\n", newline.value)
 
 
 def write_records(path: str | Path, records: Iterable[PSRecord], *, jsonl: bool = True) -> Path:

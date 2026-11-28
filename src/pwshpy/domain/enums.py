@@ -441,6 +441,30 @@ class FileItemType(str, Enum):
     DIRECTORY = "directory"
 
 
+class LineEnding(str, Enum):
+    """The line terminator ``write_text`` / ``write_text_stream`` turn every line end into.
+
+    A closed set: a bare string would let ``""`` glue the lines together or ``"XYZ"`` become a
+    line end, with nothing to say it was a mistake. Each member's value is the terminator itself,
+    so ``"\\r\\n"`` names :attr:`CRLF`.
+
+    Attributes:
+        LF: ``"\\n"``, the Unix line end and the default.
+        CRLF: ``"\\r\\n"``, the Windows line end.
+        CR: ``"\\r"``, the classic Mac OS line end.
+
+    Example:
+        >>> LineEnding("\\r\\n") is LineEnding.CRLF
+        True
+        >>> LineEnding.LF.value
+        '\\n'
+    """
+
+    LF = "\n"
+    CRLF = "\r\n"
+    CR = "\r"
+
+
 class ImportKind(str, Enum):
     """Where an imported module comes from, as seen by the script packer.
 
@@ -529,6 +553,7 @@ __all__ = [
     "ImageArchitecture",
     "ImportKind",
     "KnownFolder",
+    "LineEnding",
     "IntegrityLevel",
     "OutputFormat",
     "ProcessStatus",

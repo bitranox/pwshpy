@@ -18,6 +18,7 @@ import sys
 
 import rich_click as click
 
+from ....domain.enums import LineEnding
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
 from ..output import is_terminal
@@ -122,7 +123,7 @@ def cli_write_text(
     blocks = iter(lambda: sys.stdin.read(_STDIN_BLOCK), "")
     try:
         written = get_cli_context(ctx).services.ps.write_text_stream(
-            path, blocks, encoding=encoding, newline="\r\n" if crlf else "\n", bom=bom
+            path, blocks, encoding=encoding, newline=LineEnding.CRLF if crlf else LineEnding.LF, bom=bom
         )
     except UnicodeDecodeError:
         raise click.ClickException(

@@ -34,6 +34,7 @@ from .domain.enums import (
     ImageArchitecture,
     IntegrityLevel,
     KnownFolder,
+    LineEnding,
     ProcessStatus,
     RegistryHive,
     RegistryValueType,
@@ -187,6 +188,7 @@ __all__ = [
     "AceType",
     "AclEntryKind",
     "FileItemType",
+    "LineEnding",
     # Errors
     "PwshPyError",
     "NativeAccessDeniedError",

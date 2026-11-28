@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from pwshpy.adapters.native.fileio import write_records, write_text, write_text_stream
+from pwshpy.domain.enums import LineEnding
 from pwshpy.domain.errors import NativeCallError
 from pwshpy.domain.records import EnvVar
 
@@ -36,9 +37,9 @@ def test_write_text_bom_opt_in(tmp_path: Path) -> None:
 
 @pytest.mark.os_agnostic
 def test_write_text_crlf_newline(tmp_path: Path) -> None:
-    """newline='\\r\\n' emits CRLF regardless of the input's newlines."""
+    """newline=LineEnding.CRLF emits CRLF regardless of the input's newlines."""
     target = tmp_path / "out.txt"
-    write_text(target, "a\nb\n", newline="\r\n")
+    write_text(target, "a\nb\n", newline=LineEnding.CRLF)
     assert target.read_bytes() == b"a\r\nb\r\n"
 
 
@@ -63,15 +64,16 @@ def test_write_text_utf16le_bom_controlled(tmp_path: Path) -> None:
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_write_text_stream_crlf_split_between_chunks_is_one_line_end(tmp_path: Path, newline: str) -> None:
+@pytest.mark.parametrize("newline", [LineEnding.LF, LineEnding.CRLF])
+def test_write_text_stream_crlf_split_between_chunks_is_one_line_end(tmp_path: Path, newline: LineEnding) -> None:
     """A CRLF whose CR ends one chunk and whose LF starts the next is one line end, not two.
 
     POSIX stdin does no newline translation, so write_text's fixed-size blocks can split a CRLF.
     """
     target = tmp_path / "out.txt"
     write_text_stream(target, ["a\r", "\nb\r", "", "\nc\r"], newline=newline)
-    assert target.read_bytes() == f"a{newline}b{newline}c{newline}".encode()
+    end = newline.value
+    assert target.read_bytes() == f"a{end}b{end}c{end}".encode()
 
 
 #: Spellings of BOM-writing codecs that Python accepts but the hyphenated BOM-less map did not
@@ -154,7 +156,7 @@ def test_write_records_streams_from_a_lazy_generator(tmp_path: Path) -> None:
 def test_write_text_stream_matches_write_text_bytes(tmp_path: Path) -> None:
     """Streaming chunks produces the same predictable bytes as write_text: UTF-8, no BOM, retargeted newline."""
     target = tmp_path / "stream.txt"
-    write_text_stream(target, ["grüße\n", "世界\n"], newline="\r\n")
+    write_text_stream(target, ["grüße\n", "世界\n"], newline=LineEnding.CRLF)
     raw = target.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf")
     assert raw == "grüße\r\n世界\r\n".encode()

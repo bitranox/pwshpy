@@ -93,8 +93,9 @@ class LoadState(str, Enum):
 class ActiveState(str, Enum):
     """A unit's ``ActiveState`` (org.freedesktop.systemd1(5)); a value not named here is :attr:`UNKNOWN`.
 
-    ``maintenance`` and ``refreshing`` are named but, like UNKNOWN, fall to every mapping's default:
-    no rule or table here lists them, so the service listing reports them as ``ServiceState.UNKNOWN``.
+    The service listing maps ``maintenance`` (inactive while a cleanup runs) to Stopped and
+    ``refreshing`` (active, refreshing its extension images) to ContinuePending, as it maps
+    ``reloading``; a mapping without a row for a state reads it as its own unknown value.
 
     Example:
         >>> ActiveState("failed") is ActiveState.FAILED, ActiveState("from-the-future") is ActiveState.UNKNOWN

@@ -43,8 +43,8 @@ _HAS_JEEPNEY = importlib.util.find_spec("jeepney") is not None
         ("activating", ServiceState.START_PENDING),
         ("deactivating", ServiceState.STOP_PENDING),
         ("reloading", ServiceState.CONTINUE_PENDING),
-        ("maintenance", ServiceState.UNKNOWN),  # named by systemd, mapped by no table here
-        ("refreshing", ServiceState.UNKNOWN),
+        ("maintenance", ServiceState.STOPPED),  # inactive while a cleanup runs
+        ("refreshing", ServiceState.CONTINUE_PENDING),  # active, refreshing extensions, like reloading
         ("nonsense", ServiceState.UNKNOWN),  # parses to ActiveState.UNKNOWN
     ],
 )

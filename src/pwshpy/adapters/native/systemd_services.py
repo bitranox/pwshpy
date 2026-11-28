@@ -43,6 +43,10 @@ _ACTIVE_STATE = {
     ActiveState.ACTIVATING: ServiceState.START_PENDING,
     ActiveState.DEACTIVATING: ServiceState.STOP_PENDING,
     ActiveState.RELOADING: ServiceState.CONTINUE_PENDING,
+    # systemd documents both: maintenance is inactive with a cleanup running, refreshing is
+    # active while extension images refresh, the same in-place change as reloading.
+    ActiveState.MAINTENANCE: ServiceState.STOPPED,
+    ActiveState.REFRESHING: ServiceState.CONTINUE_PENDING,
 }
 #: systemd UnitFileState -> ServiceStartType (static/indirect/... have no exact Windows twin -> Manual).
 _UNIT_FILE_STATE = {
@@ -63,9 +67,8 @@ _UNIT_FILE_STATE = {
 def to_service_state(active_state: ActiveState) -> ServiceState:
     """Map a systemd ``ActiveState`` to the canonical :class:`ServiceState` (an unmapped one is Unknown).
 
-    ``maintenance``, ``refreshing`` and a state systemd adds later (:attr:`ActiveState.UNKNOWN`)
-    have no row in the table, so they read as :attr:`ServiceState.UNKNOWN` rather than as Stopped,
-    a state the unit never reported.
+    A state systemd adds later (:attr:`ActiveState.UNKNOWN`) has no row in the table, so it reads
+    as :attr:`ServiceState.UNKNOWN` rather than as Stopped, a state the unit never reported.
 
     Example:
         >>> to_service_state(ActiveState.ACTIVE).value, to_service_state(ActiveState.INACTIVE).value

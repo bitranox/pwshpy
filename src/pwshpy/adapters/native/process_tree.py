@@ -45,7 +45,8 @@ import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from typing import IO, NamedTuple, Protocol
+from dataclasses import dataclass
+from typing import IO, Protocol
 
 from ...domain.errors import NativeCallError, OperationTimeoutError
 from ...domain.records import ProcessResult
@@ -58,14 +59,17 @@ _DRAIN_GRACE_SECONDS = 2.0
 _READ_CHUNK = 65536
 
 
-class ChildLaunch(NamedTuple):
+@dataclass(frozen=True, kw_only=True)
+class ChildLaunch:
     """What to start and how: the argv list, its working directory, environment and stdin text.
 
     One value for the four settings that only describe the child, so the runners that take them
     (this module's tree runner and the capped path of ``run_process``) keep short signatures.
+    Keyword-only because ``cwd`` and ``input_text`` are both ``str | None``: a positional swap
+    would type-check and start the program in its stdin text.
 
     Example:
-        >>> ChildLaunch(["prog"]).input_text is None
+        >>> ChildLaunch(args=["prog"]).input_text is None
         True
     """
 
@@ -114,7 +118,12 @@ def decode_output(data: bytes, *, cut: bool = False) -> str:
         >>> decode_output("\u00e9".encode() + b"\\xc3", cut=True) == "\u00e9"
         True
     """
-    text = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(data, final=not cut)
+    # The incremental decoder is needed only to hold back a cut character; whole output takes the
+    # plain decode, which costs a third as much on the short output most programs write.
+    if cut:
+        text = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(data, final=False)
+    else:
+        text = data.decode("utf-8", errors="replace")
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -261,7 +270,7 @@ def run_process_tree(
 
     Example:
         >>> import sys
-        >>> run_process_tree(ChildLaunch([sys.executable, "-c", "print('hi')"])).stdout.strip()
+        >>> run_process_tree(ChildLaunch(args=[sys.executable, "-c", "print('hi')"])).stdout.strip()
         'hi'
     """
     started = time.perf_counter()

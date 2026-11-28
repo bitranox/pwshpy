@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import orjson
 
@@ -94,6 +94,18 @@ def _transport_error(what: str, exc: BaseException, timeout: float) -> NativeCal
 
 #: How much of an error body is read for the message excerpt; the rest is never read.
 _EXCERPT_BYTES = 1024
+#: The most bytes one capped read asks for. http.client hands the size of a read on a body with no
+#: length (close-delimited) straight to the socket buffer, which allocates it whole, so asking for
+#: the remaining cap in one call would cost the cap in memory even for a ten-byte body.
+_READ_STEP = 65536
+
+
+class _BodyStream(Protocol):
+    """What a response body is read through: an ``HTTPResponse`` or the ``HTTPError`` carrying one."""
+
+    def read(self, amt: int | None = ..., /) -> bytes:
+        """Read up to ``amt`` bytes, or everything when ``amt`` is None."""
+        ...
 #: How many characters of that body the error message carries at most.
 _EXCERPT_CHARS = 200
 
@@ -113,12 +125,13 @@ def _body_excerpt(raw: bytes) -> str:
     return f": {one_line[:_EXCERPT_CHARS]}{'...' if truncated else ''}"
 
 
-def _read_body(stream: Any, url: str, max_bytes: int | None) -> bytes:
+def _read_body(stream: _BodyStream, url: str, max_bytes: int | None) -> bytes:
     """Read a response body whole, or (with ``max_bytes``) at most ``max_bytes + 1`` bytes of it.
 
     One byte past the cap is enough to know the body is too long, so a huge or endless body
-    costs no more memory than the cap. ``read(n)`` may return fewer than ``n`` bytes before the
-    end (a chunked body arrives a chunk at a time), so it is called until the end or the extra
+    costs no more memory than the cap, and a small one no more than itself: each read asks for at
+    most :data:`_READ_STEP` bytes (see there). ``read(n)`` may return fewer than ``n`` bytes before
+    the end (a chunked body arrives a chunk at a time), so it is called until the end or the extra
     byte; a length check alone would read a short first chunk as the whole body.
 
     Raises:
@@ -127,19 +140,17 @@ def _read_body(stream: Any, url: str, max_bytes: int | None) -> bytes:
     if max_bytes is None:
         return bytes(stream.read())
     wanted = max_bytes + 1
-    chunks: list[bytes] = []
-    got = 0
-    while got < wanted:
-        chunk = bytes(stream.read(wanted - got))
+    body = bytearray()
+    while len(body) < wanted:
+        chunk = stream.read(min(wanted - len(body), _READ_STEP))
         if not chunk:
             break
-        chunks.append(chunk)
-        got += len(chunk)
-    if got > max_bytes:
+        body += chunk
+    if len(body) > max_bytes:
         raise ResponseTooLargeError(
             f"response body from {url!r} is larger than max_bytes={max_bytes}; it was not kept", limit=max_bytes
         )
-    return b"".join(chunks)
+    return bytes(body)
 
 
 def _http_error_response(

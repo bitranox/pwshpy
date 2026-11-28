@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.server
 import socketserver
 import threading
+import tracemalloc
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
@@ -25,8 +26,9 @@ _CHUNK = 1000
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
-    """``/size/<n>`` n bytes with a length, ``/chunked/<n>`` n bytes chunked, ``/error/<n>`` a 500 of n bytes,
-    ``/json/<n>`` a JSON list holding one string of n characters."""
+    """``/size/<n>`` n bytes with a length, ``/chunked/<n>`` n bytes chunked, ``/close/<n>`` n bytes ended
+    only by closing the connection, ``/error/<n>`` a 500 of n bytes, ``/closeerror/<n>`` a 500 of n bytes
+    ended by the close, ``/json/<n>`` a JSON list holding one string of n characters."""
 
     protocol_version = "HTTP/1.1"  # chunked transfer encoding needs 1.1
 
@@ -38,6 +40,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         count = int(size)
         if kind == "chunked":
             self._chunked(b"x" * count)
+        elif kind == "close":
+            self._close_delimited(200, b"x" * count)
+        elif kind == "closeerror":
+            self._close_delimited(500, b"e" * count)
         elif kind == "error":
             self._respond(500, b"e" * count)
         elif kind == "json":
@@ -48,6 +54,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _respond(self, status: int, body: bytes) -> None:
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _close_delimited(self, status: int, body: bytes) -> None:
+        # No Content-Length and no chunking: the client learns the end only from the close, the
+        # one shape where http.client hands the caller's read size straight to the socket buffer.
+        self.send_response(status)
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
@@ -80,7 +94,7 @@ def base_url() -> Iterator[str]:
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize("kind", ["size", "chunked"])
+@pytest.mark.parametrize("kind", ["size", "chunked", "close"])
 def test_a_body_of_exactly_max_bytes_is_returned_whole(base_url: str, kind: str) -> None:
     """The cap is inclusive: a body of max_bytes bytes comes back complete."""
     result = invoke_web_request(f"{base_url}/{kind}/5000", max_bytes=5000)
@@ -88,7 +102,7 @@ def test_a_body_of_exactly_max_bytes_is_returned_whole(base_url: str, kind: str)
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize("kind", ["size", "chunked"])
+@pytest.mark.parametrize("kind", ["size", "chunked", "close"])
 def test_a_body_over_max_bytes_raises_naming_the_url_and_the_limit(base_url: str, kind: str) -> None:
     """One byte over the cap raises the typed error; a chunked body (no length announced) is capped too."""
     url = f"{base_url}/{kind}/5001"
@@ -98,6 +112,29 @@ def test_a_body_over_max_bytes_raises_naming_the_url_and_the_limit(base_url: str
     assert "5000" in str(caught.value)
     assert caught.value.limit == 5000
     assert isinstance(caught.value, NativeCallError)
+
+
+_HUGE_CAP = 1 << 30  # 1 GiB: a cap far above the body, as a caller wanting "practically no limit" sets
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("path", "skip_http_error_check"), [("close/10", False), ("closeerror/10", True), ("chunked/10", False)]
+)
+def test_a_large_cap_costs_memory_for_the_body_not_for_the_cap(
+    base_url: str, path: str, *, skip_http_error_check: bool
+) -> None:
+    """A 10-byte body under a 1 GiB cap allocates a few KiB, never the cap, whatever ends the body."""
+    tracemalloc.start()
+    try:
+        result = invoke_web_request(
+            f"{base_url}/{path}", max_bytes=_HUGE_CAP, skip_http_error_check=skip_http_error_check
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(result.text) == 10
+    assert peak < 4 << 20, f"peak {peak} bytes for a 10-byte body"
 
 
 @pytest.mark.os_agnostic
@@ -172,3 +209,14 @@ def test_the_cli_exposes_max_bytes(
     assert fits.exit_code == 0, fits.output
     over = cli_runner.invoke(cli, [command, f"{base_url}/{path}/300", "--max-bytes", "100"], obj=production_factory)
     assert isinstance(over.exception, ResponseTooLargeError), over.output
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("command", ["invoke_web_request", "invoke_rest_method"])
+def test_the_cli_refuses_a_max_bytes_below_one_as_a_usage_error(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices], command: str
+) -> None:
+    """--max-bytes 0 is a usage error (exit 2), like an out-of-range --timeout, and sends no request."""
+    result = cli_runner.invoke(cli, [command, "http://127.0.0.1:9/x", "--max-bytes", "0"], obj=production_factory)
+    assert result.exit_code == 2, result.output
+    assert "--max-bytes" in result.output

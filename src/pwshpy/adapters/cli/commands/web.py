@@ -44,7 +44,7 @@ def _parse_headers(pairs: tuple[str, ...]) -> dict[str, str]:
 )
 @option(
     "--max-bytes",
-    type=int,
+    type=click.IntRange(min=1),
     default=None,
     help="Fail instead of keeping a response body longer than this many bytes (default: no limit).",
 )
@@ -102,7 +102,7 @@ def cli_invoke_web_request(
 )
 @option(
     "--max-bytes",
-    type=int,
+    type=click.IntRange(min=1),
     default=None,
     help="Fail instead of keeping a response body longer than this many bytes (default: no limit).",
 )

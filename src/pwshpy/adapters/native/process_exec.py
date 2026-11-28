@@ -75,7 +75,7 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
     args = list(argv)
     if not args:
         raise NativeCallError("run_process requires a non-empty argv list.")
-    launch = ChildLaunch(args, cwd=cwd, env=env, input_text=input_text)
+    launch = ChildLaunch(args=args, cwd=cwd, env=env, input_text=input_text)
     if wait_tree:
         return run_process_tree(launch, timeout=timeout, max_output_bytes=max_output_bytes)
     started = time.perf_counter()

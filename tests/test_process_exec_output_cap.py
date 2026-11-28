@@ -7,6 +7,7 @@ blocked on a full pipe and the run would end in its timeout instead of its exit.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sys
@@ -19,6 +20,7 @@ from click.testing import CliRunner
 
 from pwshpy.adapters.cli.root import cli
 from pwshpy.adapters.native.process_exec import run_process
+from pwshpy.adapters.native.process_tree import ChildLaunch
 from pwshpy.composition import AppServices, build_ps
 from pwshpy.domain.errors import ConfigurationError, NativeCallError, OperationTimeoutError
 from pwshpy.domain.records import ProcessResult
@@ -178,3 +180,25 @@ def test_the_cli_exec_cap_shows_in_its_json(
     assert result.exit_code == 0, result.output
     row = json.loads(next(line for line in result.stdout.splitlines() if line.strip().startswith("[")))
     assert (row[0]["stdout"], row[0]["truncated"]) == ("aaaa", True)
+
+
+@pytest.mark.os_agnostic
+def test_the_cli_refuses_a_max_output_bytes_below_one_as_a_usage_error(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices]
+) -> None:
+    """--max-output-bytes 0 is a usage error (exit 2), like an out-of-range --timeout, and starts nothing."""
+    result = cli_runner.invoke(
+        cli, ["exec", "--max-output-bytes", "0", "--", "pwshpy-definitely-not-a-real-binary-xyz"], obj=production_factory
+    )
+    assert result.exit_code == 2, result.output
+    assert "--max-output-bytes" in result.output
+
+
+@pytest.mark.os_agnostic
+def test_a_child_launch_takes_its_settings_by_name_and_is_frozen() -> None:
+    """cwd, env and input_text share types with neighbours, so they are named, and a launch never changes."""
+    with pytest.raises(TypeError):
+        ChildLaunch(["prog"], "/tmp")  # type: ignore[misc]  # pyright: ignore[reportCallIssue] - proves the refusal
+    launch = ChildLaunch(args=["prog"], cwd="/tmp")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        launch.cwd = "/elsewhere"  # type: ignore[misc]  # pyright: ignore[reportAttributeAccessIssue] - proves the refusal

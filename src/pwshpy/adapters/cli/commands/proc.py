@@ -41,7 +41,7 @@ from ._common import TIMEOUT_RANGE, resolve_format
 )
 @option(
     "--max-output-bytes",
-    type=int,
+    type=click.IntRange(min=1),
     default=None,
     help="Keep only the first N bytes of each of stdout and stderr (default: everything).",
 )

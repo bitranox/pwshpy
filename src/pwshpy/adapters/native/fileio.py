@@ -95,7 +95,7 @@ def write_text(
     """
     destination = Path(path)
     codec = _codec_for(encoding, destination)
-    data = _encode(_normalize_newlines(text, newline), codec, destination)
+    data = _encode(_normalize_newlines(text, newline.value), codec, destination)
     if bom:
         data = _BOM_BYTES.get(codec, b"") + data
     try:
@@ -146,6 +146,7 @@ def write_text_stream(
     """
     destination = Path(path)
     codec = _codec_for(encoding, destination)
+    terminator = newline.value  # read once: the loop below runs once per chunk, often per line
     try:
         with destination.open("wb") as handle:
             if bom:
@@ -157,10 +158,10 @@ def write_text_stream(
             for chunk in chunks:
                 text = pending + chunk
                 pending = "\r" if text.endswith("\r") else ""
-                complete = _normalize_newlines(text[: len(text) - len(pending)], newline)
+                complete = _normalize_newlines(text[: len(text) - len(pending)], terminator)
                 handle.write(_encode(complete, codec, destination))
             if pending:
-                handle.write(_encode(_normalize_newlines(pending, newline), codec, destination))
+                handle.write(_encode(_normalize_newlines(pending, terminator), codec, destination))
     except NativeCallError:
         raise  # already typed (an encode failure, or a refusal that is a PermissionError too)
     except OSError as exc:
@@ -204,15 +205,18 @@ def _bomless_codec(encoding: str) -> str:
     return _BOMLESS_CODEC.get(name, name)
 
 
-def _normalize_newlines(text: str, newline: LineEnding) -> str:
-    """Turn every CRLF, CR and LF in ``text`` into ``newline``.
+def _normalize_newlines(text: str, terminator: str) -> str:
+    """Turn every CRLF, CR and LF in ``text`` into ``terminator`` (a :class:`LineEnding` value).
+
+    Takes the value, not the member, so the per-chunk loop of :func:`write_text_stream` reads the
+    member's value once per call rather than once per chunk.
 
     Example:
-        >>> _normalize_newlines("a\\r\\nb\\rc\\n", LineEnding.CRLF)
+        >>> _normalize_newlines("a\\r\\nb\\rc\\n", LineEnding.CRLF.value)
         'a\\r\\nb\\r\\nc\\r\\n'
     """
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    return normalized if newline is LineEnding.LF else normalized.replace("\n", newline.value)
+    return normalized if terminator == "\n" else normalized.replace("\n", terminator)
 
 
 def write_records(path: str | Path, records: Iterable[PSRecord], *, jsonl: bool = True) -> Path:

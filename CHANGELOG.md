@@ -6,6 +6,39 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- `ps.invoke_web_request(..., max_bytes=N)` and `ps.invoke_rest_method(..., max_bytes=N)` (CLI
+  `--max-bytes N`) refuse a response body longer than `N` bytes with the new
+  `ResponseTooLargeError` (a `NativeCallError`; `.limit` holds `N`; CLI exit 1), an error answer
+  returned under `skip_http_error_check=True` included. At most `N + 1` bytes are read, in steps of
+  at most 64 KiB, so a large cap costs memory for the body, not for the cap. The default `None`
+  keeps the whole body, as before.
+- `ps.exec(..., max_output_bytes=N)` (CLI `exec --max-output-bytes N`) keeps only the first `N`
+  bytes of each of stdout and stderr and reads and discards the rest, so the program never blocks
+  on a full pipe; `ProcessResult.truncated` is True when either stream was cut, and a UTF-8
+  character the cut splits is dropped. The default `None` captures everything, as before.
+- `LineEnding` (`LF`, `CRLF`, `CR`), exported from `pwshpy`, is the type of the `newline` of
+  `write_text` and `write_text_stream`; its value string is still accepted, and any other string
+  raises `ConfigurationError`.
+- `ServiceState`, `ServiceStartType`, `EventLevel` and `RegistryValueType` gain `UNKNOWN`
+  (`"Unknown"`).
+
+### Changed
+
+- A native value pwshpy does not name reads as `UNKNOWN` instead of a real member: an unknown
+  Windows service state (was Stopped), start type (was Manual), event level (was Information) or
+  registry value type (was `REG_NONE`); a systemd `ActiveState` pwshpy does not name (was Stopped);
+  a systemd unit file state with no start type, such as alias or bad (was `None`); a journald
+  priority outside 0-7 (was Critical or Verbose). `set_service` and `set_item_property` refuse
+  `UNKNOWN` with `ConfigurationError` before anything is changed, on Windows and Linux.
+- systemd's `refreshing` state reads as ContinuePending (was Stopped), like `reloading`, and
+  `maintenance` keeps reading as Stopped through its own row, so neither falls to `UNKNOWN`.
+- `--max-bytes 0` and `--max-output-bytes 0` are usage errors (exit 2); in the library a cap that
+  is not a whole number >= 1 raises `ConfigurationError`.
+- Internal: the D-Bus helpers shared by the systemd and Secret Service adapters moved to
+  `adapters/native/dbus_core.py`. No public signature changed.
+
 ## [1.13.2] - 2026-11-27
 
 ### Fixed

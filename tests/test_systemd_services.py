@@ -13,6 +13,7 @@ import logging
 import sys
 import time
 from collections.abc import Callable
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -27,7 +28,7 @@ from pwshpy.adapters.native.systemd_services import (
     to_start_type,
 )
 from pwshpy.domain.enums import ServiceStartType, ServiceState
-from pwshpy.domain.errors import NativeAccessDeniedError, NativeCallError, OperationTimeoutError
+from pwshpy.domain.errors import ConfigurationError, NativeAccessDeniedError, NativeCallError, OperationTimeoutError
 from pwshpy.domain.records import ServiceInfo
 
 _HAS_JEEPNEY = importlib.util.find_spec("jeepney") is not None
@@ -71,10 +72,33 @@ def test_unit_file_state_maps(unit_file_state: str, start_type: ServiceStartType
 
 
 @pytest.mark.os_agnostic
-@pytest.mark.parametrize("unit_file_state", ["something-new", "", "alias", "bad"])
-def test_unknown_unit_file_state_is_none(unit_file_state: str) -> None:
-    """An unrecognized or unmapped UnitFileState yields None (unknown), not a wrong guess."""
-    assert to_start_type(UnitFileState(unit_file_state)) is None
+@pytest.mark.parametrize("unit_file_state", ["something-new", "alias", "bad"])
+def test_an_unmapped_unit_file_state_reads_as_unknown(unit_file_state: str) -> None:
+    """A unit file systemd reports in a state with no start type reads as UNKNOWN, not a wrong guess."""
+    assert to_start_type(UnitFileState(unit_file_state)) is ServiceStartType.UNKNOWN
+
+
+@pytest.mark.os_agnostic
+def test_an_empty_unit_file_state_is_none() -> None:
+    """systemd's "" (no unit file state to report) has no start type at all: None, as for a transient unit."""
+    assert to_start_type(UnitFileState("")) is None
+
+
+@pytest.mark.os_agnostic
+def test_the_active_state_table_is_read_only_and_names_every_known_state() -> None:
+    """Every ActiveState systemd names has a row; only the fallback UNKNOWN is left to the default."""
+    table = systemd_services._ACTIVE_STATE  # pyright: ignore[reportPrivateUsage] - pins the real table
+    assert isinstance(table, MappingProxyType)
+    assert set(table) == set(ActiveState) - {ActiveState.UNKNOWN}
+
+
+@pytest.mark.os_agnostic
+def test_the_unit_file_state_table_is_read_only_and_leaves_out_only_the_states_with_no_start_type() -> None:
+    """alias, bad, "" and the fallback have no start type; every other UnitFileState has a row."""
+    table = systemd_services._UNIT_FILE_STATE  # pyright: ignore[reportPrivateUsage] - pins the real table
+    assert isinstance(table, MappingProxyType)
+    no_start_type = {UnitFileState.ALIAS, UnitFileState.BAD, UnitFileState.EMPTY, UnitFileState.UNKNOWN}
+    assert set(table) == set(UnitFileState) - no_start_type
 
 
 @pytest.mark.os_agnostic
@@ -101,8 +125,8 @@ def test_a_wire_state_parses_to_its_member_and_an_unknown_one_to_unknown(
 def test_unknown_states_read_off_the_bus_keep_a_service_listed(monkeypatch: pytest.MonkeyPatch) -> None:
     """A ListUnits row and a unit file whose states this version does not know still list, as Unknown.
 
-    The unknown LoadState matches no skip rule and the unknown UnitFileState no start type, as when
-    the states were compared as text; the unknown ActiveState reads Unknown, never Stopped.
+    The unknown LoadState matches no skip rule; the unknown UnitFileState and ActiveState read
+    Unknown, never a guessed start type or Stopped.
     """
     props: dict[tuple[str, str, str], Any] = {
         ("cold.service", _UNIT, "ActiveState"): "from-the-future",
@@ -119,7 +143,7 @@ def test_unknown_states_read_off_the_bus_keep_a_service_listed(monkeypatch: pyte
     use_bus(monkeypatch, conn)
     assert [(s.name, s.display_name, s.status, s.start_type) for s in iter_services()] == [
         ("new.service", "New daemon", ServiceState.UNKNOWN, None),
-        ("cold.service", "Cold daemon", ServiceState.UNKNOWN, None),
+        ("cold.service", "Cold daemon", ServiceState.UNKNOWN, ServiceStartType.UNKNOWN),
     ]
 
 
@@ -497,6 +521,16 @@ def test_set_startup_reads_back_an_unloaded_service(monkeypatch: pytest.MonkeyPa
         ServiceStartType.DISABLED,
     )
     assert conn.closed is True
+
+
+@pytest.mark.os_agnostic
+def test_set_startup_refuses_unknown_before_touching_the_bus(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UNKNOWN is no start type to write: a ConfigurationError, as on Windows, and no call reaches systemd."""
+    conn = _acpid_conn()
+    use_bus(monkeypatch, conn)
+    with pytest.raises(ConfigurationError, match="Unknown"):
+        SystemdServiceController().set_startup("acpid.service", ServiceStartType.UNKNOWN)
+    assert conn.verbs == []
 
 
 @pytest.mark.os_agnostic

@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from types import MappingProxyType
 
 from ...domain.enums import ServiceStartType, ServiceState
-from ...domain.errors import NativeAccessDeniedError, NativeCallError, OperationTimeoutError
+from ...domain.errors import ConfigurationError, NativeAccessDeniedError, NativeCallError, OperationTimeoutError
 from ...domain.records import ServiceInfo
 from . import systemd_dbus as _dbus
 from .marshal import skip_or_raise
@@ -36,7 +37,8 @@ _STOPPED_STATES = frozenset({ActiveState.INACTIVE, ActiveState.FAILED})
 
 
 #: systemd ActiveState -> canonical ServiceState (Windows has no failed/reloading, mapped to nearest).
-_ACTIVE_STATE = {
+#: Every named state has a row (a test pins it); only the fallback UNKNOWN is left to the default.
+_ACTIVE_STATE: Mapping[ActiveState, ServiceState] = MappingProxyType({
     ActiveState.ACTIVE: ServiceState.RUNNING,
     ActiveState.INACTIVE: ServiceState.STOPPED,
     ActiveState.FAILED: ServiceState.STOPPED,
@@ -47,9 +49,11 @@ _ACTIVE_STATE = {
     # active while extension images refresh, the same in-place change as reloading.
     ActiveState.MAINTENANCE: ServiceState.STOPPED,
     ActiveState.REFRESHING: ServiceState.CONTINUE_PENDING,
-}
+})
 #: systemd UnitFileState -> ServiceStartType (static/indirect/... have no exact Windows twin -> Manual).
-_UNIT_FILE_STATE = {
+#: alias (a symlink whose start type is its target's), bad and the fallback have no row and read as
+#: UNKNOWN; "" (no unit file state at all) reads as None. A test pins the key set.
+_UNIT_FILE_STATE: Mapping[UnitFileState, ServiceStartType] = MappingProxyType({
     UnitFileState.ENABLED: ServiceStartType.AUTOMATIC,
     UnitFileState.ENABLED_RUNTIME: ServiceStartType.AUTOMATIC,
     UnitFileState.DISABLED: ServiceStartType.DISABLED,
@@ -61,7 +65,7 @@ _UNIT_FILE_STATE = {
     UnitFileState.TRANSIENT: ServiceStartType.MANUAL,
     UnitFileState.LINKED: ServiceStartType.MANUAL,
     UnitFileState.LINKED_RUNTIME: ServiceStartType.MANUAL,
-}
+})
 
 
 def to_service_state(active_state: ActiveState) -> ServiceState:
@@ -80,13 +84,21 @@ def to_service_state(active_state: ActiveState) -> ServiceState:
 
 
 def to_start_type(unit_file_state: UnitFileState) -> ServiceStartType | None:
-    """Map a systemd ``UnitFileState`` to a :class:`ServiceStartType` (``None`` if unmapped).
+    """Map a systemd ``UnitFileState`` to a :class:`ServiceStartType`.
+
+    A state with no start type (alias, bad, or one systemd adds later) reads as
+    :attr:`ServiceStartType.UNKNOWN`, never as a guessed member; systemd's ``""`` reports no unit
+    file state at all and reads as ``None``, as a transient unit with no unit file does.
 
     Example:
         >>> to_start_type(UnitFileState.ENABLED).value, to_start_type(UnitFileState.DISABLED).value
         ('Automatic', 'Disabled')
+        >>> to_start_type(UnitFileState.BAD).value, to_start_type(UnitFileState.EMPTY)
+        ('Unknown', None)
     """
-    return _UNIT_FILE_STATE.get(unit_file_state)
+    if unit_file_state is UnitFileState.EMPTY:
+        return None
+    return _UNIT_FILE_STATE.get(unit_file_state, ServiceStartType.UNKNOWN)
 
 
 def _start_type_of(bus: _dbus.Bus, name: str) -> ServiceStartType | None:
@@ -328,7 +340,16 @@ class SystemdServiceController:
         return self._transition(name, JobMethod.RESTART, timeout)
 
     def set_startup(self, name: str, start_type: ServiceStartType) -> ServiceInfo:
-        """Enable/disable a unit to match ``start_type`` (like Set-Service -StartupType)."""
+        """Enable/disable a unit to match ``start_type`` (like Set-Service -StartupType).
+
+        Raises:
+            ConfigurationError: ``start_type`` is UNKNOWN, a read-only value; refused before
+                systemd is asked, as on Windows.
+            NativeCallError: systemd refused the change, or ``start_type`` is one systemd cannot
+                express (only Automatic and Disabled map to enable and disable).
+        """
+        if start_type is ServiceStartType.UNKNOWN:
+            raise ConfigurationError("start type 'Unknown' is a read-only value and cannot be written")
         bus = _dbus.open_bus()
         try:
             if start_type is ServiceStartType.AUTOMATIC:

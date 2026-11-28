@@ -38,6 +38,13 @@ def test_priority_maps_to_level(priority: int, level: EventLevel) -> None:
 
 
 @pytest.mark.os_agnostic
+@pytest.mark.parametrize("priority", [-1, 8, 99])
+def test_a_priority_outside_0_to_7_reads_as_unknown(priority: int) -> None:
+    """A PRIORITY syslog does not define is no level pwshpy can name: UNKNOWN, not Critical or Verbose."""
+    assert to_event_level(priority) is EventLevel.UNKNOWN
+
+
+@pytest.mark.os_agnostic
 def test_marshal_entry() -> None:
     """A journal-entry dict marshals into an EventLogEntry with the right fields."""
     entry = {

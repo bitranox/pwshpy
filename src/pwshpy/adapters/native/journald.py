@@ -56,6 +56,8 @@ def _load_journal() -> Any:
 
 
 # syslog PRIORITY levels (RFC 5424): 0 emerg .. 7 debug.
+_EMERG = 0
+_DEBUG = 7
 _CRIT_MAX = 2  # emerg / alert / crit
 _ERR = 3
 _WARNING = 4
@@ -66,10 +68,17 @@ _DEFAULT_PRIORITY = 6  # info, when an entry carries no PRIORITY field
 def to_event_level(priority: int) -> EventLevel:
     """Map a syslog ``PRIORITY`` (0-7) to the canonical :class:`EventLevel`.
 
+    A priority outside 0-7 is none syslog defines, so it reads as :attr:`EventLevel.UNKNOWN`
+    rather than as the nearest end of the range.
+
     Example:
         >>> to_event_level(3).value, to_event_level(4).value, to_event_level(6).value
         ('Error', 'Warning', 'Information')
+        >>> to_event_level(9).value
+        'Unknown'
     """
+    if not _EMERG <= priority <= _DEBUG:
+        return EventLevel.UNKNOWN
     if priority <= _CRIT_MAX:
         return EventLevel.CRITICAL
     if priority == _ERR:

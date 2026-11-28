@@ -28,9 +28,9 @@ from pydantic import SecretStr
 
 from ...domain.errors import NativeCallError
 from ...domain.records import Credential
+from .dbus_core import is_error, load_jeepney
 from .dbus_errors import reply_error
 from .marshal import native_error
-from .systemd_dbus import is_error, load_jeepney
 
 _BUS = "org.freedesktop.secrets"
 _SERVICE_PATH = "/org/freedesktop/secrets"

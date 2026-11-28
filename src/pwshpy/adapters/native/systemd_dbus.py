@@ -2,19 +2,16 @@
 
 This is the native interface ``systemctl`` itself speaks - talk to the systemd Manager
 over the system bus, never shell out and scrape text. ``jeepney`` (pure-Python D-Bus, a
-base Linux dependency) is loaded lazily through ``importlib``: importing this module is
-safe on Windows/macOS; calling it without jeepney raises :class:`PlatformUnsupportedError`.
+base Linux dependency) is loaded lazily through :func:`~.dbus_core.load_jeepney`: importing this
+module is safe on Windows/macOS; calling it without jeepney raises :class:`PlatformUnsupportedError`.
 
 Contents:
     * :class:`LoadState` / :class:`ActiveState` / :class:`UnitFileState` - the systemd unit states,
       parsed once where they are read off the bus; a value systemd adds later reads as ``UNKNOWN``.
     * :class:`UnitType` - the unit-file suffix of the unit types the adapters list (``.timer``, ``.service``).
     * :class:`JobMethod` - the Manager method that queues a unit's start, stop or restart job.
-    * :class:`Jeepney` / :func:`load_jeepney` - the lazily imported jeepney modules, shared by every
-      jeepney adapter (systemd, Secret Service).
     * :class:`Bus` - a live system-bus connection plus the jeepney handles.
     * :func:`open_bus` - open the system bus (the caller closes it).
-    * :func:`is_error` - whether a reply is a D-Bus error, by jeepney's own ``MessageType``.
     * :func:`call` - one Manager method call, mapping a D-Bus error to :class:`NativeCallError`.
     * :func:`unit_property` / :func:`active_state` - read a ``Unit`` (or, with ``interface``, a
       ``Timer`` / ``Service``) property of a loaded unit.
@@ -47,11 +44,11 @@ is genuinely absent: a refusal says nothing about the unit.
 
 from __future__ import annotations
 
-import importlib
 from enum import Enum
 from typing import Any, NamedTuple, cast
 
-from ...domain.errors import NativeAccessDeniedError, NativeCallError, PlatformUnsupportedError
+from ...domain.errors import NativeAccessDeniedError, NativeCallError
+from .dbus_core import is_error, load_jeepney
 from .dbus_errors import error_name, reply_error
 from .marshal import native_error
 
@@ -220,35 +217,6 @@ class JobMethod(str, Enum):
     RESTART = "RestartUnit"
 
 
-class Jeepney(NamedTuple):
-    """The two jeepney modules a D-Bus adapter uses: the core (messages, addresses) and its blocking io."""
-
-    core: Any
-    blocking: Any
-
-
-def load_jeepney(unsupported: str) -> Jeepney:
-    """Import jeepney (core + blocking io) lazily, so importing an adapter is safe off Linux.
-
-    Args:
-        unsupported: The message of the :class:`PlatformUnsupportedError` raised without jeepney,
-            naming what the caller needed it for (jeepney is a base Linux dependency, so only an
-            odd Linux install, or another OS, lacks it).
-
-    Returns:
-        The imported modules.
-
-    Raises:
-        PlatformUnsupportedError: jeepney is not installed.
-    """
-    try:
-        core = importlib.import_module("jeepney")
-        blocking = importlib.import_module("jeepney.io.blocking")
-    except ImportError as exc:  # pragma: no cover - jeepney is a base Linux dep
-        raise PlatformUnsupportedError(unsupported) from exc
-    return Jeepney(core=core, blocking=blocking)
-
-
 class Bus(NamedTuple):
     """A live system-bus connection plus the jeepney handles needed to call the Manager."""
 
@@ -271,26 +239,6 @@ def open_bus() -> Bus:
         raise native_error(f"cannot connect to the system D-Bus: {exc}", exc) from exc
     mgr = jeepney.core.DBusAddress(MANAGER_PATH, bus_name=MANAGER_BUS, interface=MANAGER_IFACE)
     return Bus(conn=conn, core=jeepney.core, mgr=mgr)
-
-
-def is_error(reply: Any, *, core: Any = None) -> bool:
-    """Whether a D-Bus ``reply`` is an error reply, judged by jeepney's own ``MessageType``.
-
-    Args:
-        reply: A reply as jeepney's ``send_and_get_reply`` returns it.
-        core: The jeepney core module the reply came from (``Bus.core``). Passed by every adapter
-            call, so the module the connection was opened with decides, and a test bus that stands in
-            for jeepney (which is Linux-only) supplies its ``MessageType`` the same way. Omitted, the
-            installed jeepney is loaded.
-
-    Returns:
-        True when the reply's message type is ``MessageType.error``.
-
-    Raises:
-        PlatformUnsupportedError: ``core`` is omitted and jeepney is not installed.
-    """
-    jeepney_core: Any = core if core is not None else load_jeepney(_SYSTEMD_UNSUPPORTED).core
-    return bool(reply.header.message_type is jeepney_core.MessageType.error)
 
 
 def call(bus: Bus, method: str, signature: str = "", body: tuple[Any, ...] = ()) -> Any:
@@ -706,10 +654,7 @@ __all__ = [
     "active_state",
     "call",
     "has_pending_job",
-    "is_error",
-    "Jeepney",
     "JobMethod",
-    "load_jeepney",
     "is_unlisted_unit",
     "error_name",
     "reply_error",

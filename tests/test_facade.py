@@ -1550,6 +1550,32 @@ def test_an_unknown_enum_value_is_refused_before_the_adapter_is_called(
     assert injected.registry_controller.calls == []
 
 
+_UNKNOWN_MEMBER_WRITE_CASES: list[tuple[Callable[[Ps], object], str]] = [
+    (lambda f: f.set_service("Svc", ServiceStartType.UNKNOWN), "start_type"),
+    (lambda f: f.set_service("Svc", cast(Any, "Unknown")), "start_type"),
+    (lambda f: f.set_item_property("HKCU/S", "N", 1, RegistryValueType.UNKNOWN), "value_type"),
+    (lambda f: f.set_item_property("HKCU/S", "N", 1, cast(Any, "Unknown")), "value_type"),
+]
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("verb", "name"), _UNKNOWN_MEMBER_WRITE_CASES)
+def test_the_unknown_member_is_refused_as_a_write_and_left_out_of_the_choices(
+    injected: _InjectedPs, verb: Callable[[Ps], object], name: str
+) -> None:
+    """UNKNOWN only marks a value that read back unrecognised: writing it is refused, no adapter runs.
+
+    The refusal lists the members a caller may write, and UNKNOWN is not one of them.
+    """
+    with pytest.raises(ConfigurationError, match=rf"^{name} must be one of ") as caught:
+        verb(injected.facade)
+    allowed = str(caught.value).split("; got ")[0]
+    assert "'Unknown'" not in allowed
+    assert str(caught.value).endswith("; got 'Unknown'")
+    assert injected.service_controller.calls == []
+    assert injected.registry_controller.calls == []
+
+
 @pytest.mark.os_agnostic
 def test_the_package_exports_the_acl_entry_kind() -> None:
     """AclEntry.kind is typed AclEntryKind, so a caller comparing it needs the enum from pwshpy."""

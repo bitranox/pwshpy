@@ -31,7 +31,7 @@ from pwshpy.adapters.native import service_control as mod
 from pwshpy.adapters.native.service_control import NativeServiceController, PollClock
 from pwshpy.composition.facade import Ps
 from pwshpy.domain.enums import ServiceStartType, ServiceState
-from pwshpy.domain.errors import NativeCallError, OperationTimeoutError
+from pwshpy.domain.errors import ConfigurationError, NativeCallError, OperationTimeoutError
 
 
 class _FakeWin32Service:
@@ -204,6 +204,18 @@ def test_set_startup_changes_config(monkeypatch: pytest.MonkeyPatch, controller:
     result = controller.set_startup("Svc", ServiceStartType.DISABLED)
     assert result.start_type is ServiceStartType.DISABLED
     assert fake.actions == ["config"]
+
+
+@pytest.mark.os_agnostic
+def test_set_startup_refuses_unknown_before_opening_the_service(
+    monkeypatch: pytest.MonkeyPatch, controller: NativeServiceController
+) -> None:
+    """UNKNOWN is no start type to write: a ConfigurationError, not a wrapped NativeCallError, and no config call."""
+    fake = _FakeWin32Service(state=_FakeWin32Service.SERVICE_RUNNING, start_type=3)
+    _use(monkeypatch, fake)
+    with pytest.raises(ConfigurationError, match="Unknown"):
+        controller.set_startup("Svc", ServiceStartType.UNKNOWN)
+    assert fake.actions == []
 
 
 @pytest.mark.os_agnostic

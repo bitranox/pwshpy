@@ -51,7 +51,7 @@ from ...domain.enums import (
     TaskState,
     TransportProtocol,
 )
-from ...domain.errors import NativeAccessDeniedError, NativeCallError
+from ...domain.errors import ConfigurationError, NativeAccessDeniedError, NativeCallError
 
 
 def epoch_to_datetime(value: float | None) -> datetime | None:
@@ -193,17 +193,20 @@ _REGISTRY_HIVE_BY_NAME: dict[str, RegistryHive] = {
 
 
 def to_registry_value_type(value_type: int) -> RegistryValueType:
-    """Map a native ``REG_*`` type id to :class:`RegistryValueType` (fallback ``REG_NONE``).
+    """Map a native ``REG_*`` type id to :class:`RegistryValueType` (fallback ``UNKNOWN``).
+
+    An id no member names reads as UNKNOWN rather than as ``REG_NONE``: REG_NONE is a real type
+    a value can have, so the fallback would claim something the registry never said.
 
     Example:
         >>> to_registry_value_type(1) is RegistryValueType.REG_SZ
         True
         >>> to_registry_value_type(11) is RegistryValueType.REG_QWORD
         True
-        >>> to_registry_value_type(999) is RegistryValueType.REG_NONE
+        >>> to_registry_value_type(999) is RegistryValueType.UNKNOWN
         True
     """
-    return _REGISTRY_TYPE_BY_INT.get(value_type, RegistryValueType.REG_NONE)
+    return _REGISTRY_TYPE_BY_INT.get(value_type, RegistryValueType.UNKNOWN)
 
 
 _REGISTRY_TYPE_TO_INT: dict[RegistryValueType, int] = {v: k for k, v in _REGISTRY_TYPE_BY_INT.items()}
@@ -212,13 +215,24 @@ _REGISTRY_TYPE_TO_INT: dict[RegistryValueType, int] = {v: k for k, v in _REGISTR
 def from_registry_value_type(value_type: RegistryValueType) -> int:
     """Map a :class:`RegistryValueType` back to its native ``REG_*`` type id (for writes).
 
+    Raises:
+        ConfigurationError: ``value_type`` is :attr:`~RegistryValueType.UNKNOWN`, which only
+            marks a value read back with a type id pwshpy does not name; it has no id to write.
+
     Example:
         >>> from_registry_value_type(RegistryValueType.REG_SZ)
         1
         >>> from_registry_value_type(RegistryValueType.REG_QWORD)
         11
+        >>> from_registry_value_type(RegistryValueType.UNKNOWN)
+        Traceback (most recent call last):
+        ...
+        pwshpy.domain.errors.ConfigurationError: registry value type 'Unknown' cannot be written: ...
     """
-    return _REGISTRY_TYPE_TO_INT[value_type]
+    try:
+        return _REGISTRY_TYPE_TO_INT[value_type]
+    except KeyError:
+        raise ConfigurationError(_unwritable("registry value type", value_type)) from None
 
 
 def to_registry_hive(name: str) -> RegistryHive:
@@ -285,27 +299,36 @@ _SERVICE_KIND_BITS: tuple[tuple[int, ServiceKind], ...] = (
 
 
 def to_service_state(state: int) -> ServiceState:
-    """Map a win32 ``SERVICE_*`` state id to :class:`ServiceState` (fallback ``STOPPED``).
+    """Map a win32 ``SERVICE_*`` state id to :class:`ServiceState` (fallback ``UNKNOWN``).
+
+    An id no member names reads as UNKNOWN, never as ``STOPPED``: a caller acting on "stopped"
+    (starting it, or treating it as down) would act on a state the service never reported.
 
     Example:
         >>> to_service_state(4) is ServiceState.RUNNING
         True
         >>> to_service_state(1) is ServiceState.STOPPED
         True
+        >>> to_service_state(99) is ServiceState.UNKNOWN
+        True
     """
-    return _SERVICE_STATE_BY_INT.get(state, ServiceState.STOPPED)
+    return _SERVICE_STATE_BY_INT.get(state, ServiceState.UNKNOWN)
 
 
 def to_service_start_type(start_type: int) -> ServiceStartType:
-    """Map a win32 ``SERVICE_*_START`` id to :class:`ServiceStartType` (fallback ``MANUAL``).
+    """Map a win32 ``SERVICE_*_START`` id to :class:`ServiceStartType` (fallback ``UNKNOWN``).
+
+    An id no member names reads as UNKNOWN, never as ``MANUAL``, a real start mode.
 
     Example:
         >>> to_service_start_type(2) is ServiceStartType.AUTOMATIC
         True
         >>> to_service_start_type(4) is ServiceStartType.DISABLED
         True
+        >>> to_service_start_type(99) is ServiceStartType.UNKNOWN
+        True
     """
-    return _SERVICE_START_TYPE_BY_INT.get(start_type, ServiceStartType.MANUAL)
+    return _SERVICE_START_TYPE_BY_INT.get(start_type, ServiceStartType.UNKNOWN)
 
 
 _SERVICE_START_TYPE_TO_INT: dict[ServiceStartType, int] = {v: k for k, v in _SERVICE_START_TYPE_BY_INT.items()}
@@ -314,13 +337,34 @@ _SERVICE_START_TYPE_TO_INT: dict[ServiceStartType, int] = {v: k for k, v in _SER
 def from_service_start_type(start_type: ServiceStartType) -> int:
     """Map a :class:`ServiceStartType` back to its win32 ``SERVICE_*_START`` id (for ChangeServiceConfig).
 
+    Raises:
+        ConfigurationError: ``start_type`` is :attr:`~ServiceStartType.UNKNOWN`, which only marks
+            a start mode read back that pwshpy does not name; it has no id to write.
+
     Example:
         >>> from_service_start_type(ServiceStartType.AUTOMATIC)
         2
         >>> from_service_start_type(ServiceStartType.DISABLED)
         4
+        >>> from_service_start_type(ServiceStartType.UNKNOWN)
+        Traceback (most recent call last):
+        ...
+        pwshpy.domain.errors.ConfigurationError: service start type 'Unknown' cannot be written: ...
     """
-    return _SERVICE_START_TYPE_TO_INT[start_type]
+    try:
+        return _SERVICE_START_TYPE_TO_INT[start_type]
+    except KeyError:
+        raise ConfigurationError(_unwritable("service start type", start_type)) from None
+
+
+def _unwritable(what: str, member: RegistryValueType | ServiceStartType) -> str:
+    """The refusal text for a write of a member that only describes an unrecognised read.
+
+    Example:
+        >>> _unwritable("service start type", ServiceStartType.UNKNOWN)
+        "service start type 'Unknown' cannot be written: it marks a value pwshpy read back but does not recognise"
+    """
+    return f"{what} {member.value!r} cannot be written: it marks a value pwshpy read back but does not recognise"
 
 
 def to_service_kind(service_type: int) -> ServiceKind:
@@ -355,15 +399,18 @@ _EVENT_TIME_RE = re.compile(r"^(?P<base>.*T\d{2}:\d{2}:\d{2})(?:\.(?P<frac>\d+))
 
 
 def to_event_level(level: int) -> EventLevel:
-    """Map a win32 event ``Level`` id to :class:`EventLevel` (fallback ``INFORMATION``).
+    """Map a win32 event ``Level`` id to :class:`EventLevel` (fallback ``UNKNOWN``).
+
+    A provider may define its own levels above 5; such an id reads as UNKNOWN, never as
+    ``INFORMATION``, so a filter for errors or warnings is not told a severity the event lacks.
 
     Example:
         >>> to_event_level(2) is EventLevel.ERROR
         True
-        >>> to_event_level(99) is EventLevel.INFORMATION
+        >>> to_event_level(99) is EventLevel.UNKNOWN
         True
     """
-    return _EVENT_LEVEL_BY_INT.get(level, EventLevel.INFORMATION)
+    return _EVENT_LEVEL_BY_INT.get(level, EventLevel.UNKNOWN)
 
 
 def parse_event_time(system_time: str | None) -> datetime | None:

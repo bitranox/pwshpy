@@ -177,7 +177,9 @@ class RegistryValueType(str, Enum):
 
     A ``str`` enum keyed by the canonical ``REG_*`` name so a record serializes
     the type as ``"REG_SZ"`` (matching regedit / PowerShell) rather than the raw
-    numeric constant.  Unknown native types marshal to :attr:`REG_NONE`.
+    numeric constant.  A native type id no member names marshals to :attr:`UNKNOWN`, never
+    to a real type such as ``REG_NONE``; UNKNOWN describes a value read back and is refused
+    as a type to write.
 
     Example:
         >>> RegistryValueType.REG_SZ.value
@@ -198,6 +200,7 @@ class RegistryValueType(str, Enum):
     REG_FULL_RESOURCE_DESCRIPTOR = "REG_FULL_RESOURCE_DESCRIPTOR"
     REG_RESOURCE_REQUIREMENTS_LIST = "REG_RESOURCE_REQUIREMENTS_LIST"
     REG_QWORD = "REG_QWORD"
+    UNKNOWN = "Unknown"
 
 
 class ServiceState(str, Enum):
@@ -205,7 +208,8 @@ class ServiceState(str, Enum):
 
     A ``str`` enum keyed by the .NET ``ServiceControllerStatus`` name so a record
     serializes as ``"Running"`` (as Get-Service shows it), not the numeric win32
-    ``SERVICE_*`` state.
+    ``SERVICE_*`` state.  A native state no member names reads as :attr:`UNKNOWN`, never as a
+    real state such as ``STOPPED``.
 
     Example:
         >>> ServiceState.RUNNING.value
@@ -219,12 +223,15 @@ class ServiceState(str, Enum):
     CONTINUE_PENDING = "ContinuePending"
     PAUSE_PENDING = "PausePending"
     PAUSED = "Paused"
+    UNKNOWN = "Unknown"
 
 
 class ServiceStartType(str, Enum):
     """Start mode of a Windows service (mirrors ``Get-Service`` ``StartType``).
 
-    A ``str`` enum keyed by the .NET ``ServiceStartMode`` name.
+    A ``str`` enum keyed by the .NET ``ServiceStartMode`` name.  A native start mode no member
+    names reads as :attr:`UNKNOWN`, never as a real one such as ``MANUAL``; UNKNOWN describes a
+    value read back and is refused as a start type to set.
 
     Example:
         >>> ServiceStartType.AUTOMATIC.value
@@ -236,6 +243,7 @@ class ServiceStartType(str, Enum):
     AUTOMATIC = "Automatic"
     MANUAL = "Manual"
     DISABLED = "Disabled"
+    UNKNOWN = "Unknown"
 
 
 class ServiceKind(str, Enum):
@@ -263,7 +271,8 @@ class EventLevel(str, Enum):
 
     A ``str`` enum keyed by the canonical English level name.  ``Get-WinEvent``'s
     ``LevelDisplayName`` is localized (e.g. German ``Informationen``), so pwshpy
-    maps the numeric event ``Level`` to this stable name instead.
+    maps the numeric event ``Level`` to this stable name instead.  A level id no member names
+    (a provider-defined level above 5) reads as :attr:`UNKNOWN`, never as ``INFORMATION``.
 
     Example:
         >>> EventLevel.INFORMATION.value
@@ -276,6 +285,7 @@ class EventLevel(str, Enum):
     WARNING = "Warning"
     INFORMATION = "Information"
     VERBOSE = "Verbose"
+    UNKNOWN = "Unknown"
 
 
 class TaskState(str, Enum):

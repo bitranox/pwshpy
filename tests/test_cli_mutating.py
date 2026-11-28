@@ -208,6 +208,19 @@ def test_mutating_command_delegates(args: list[str], verb: str) -> None:
 
 
 @pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    "args",
+    [["set_service", "S", "Unknown"], ["set_item_property", "HKCU/S", "N", "x", "--type", "Unknown"]],
+)
+def test_the_unknown_member_is_not_a_choice_to_write(args: list[str]) -> None:
+    """UNKNOWN describes a value read back unrecognised, so the CLI never offers it as a value to write."""
+    fake = _FakePs()
+    result = CliRunner().invoke(cli, args, obj=_factory(fake))
+    assert result.exit_code == 2, result.output
+    assert fake.calls == []
+
+
+@pytest.mark.os_agnostic
 def test_set_item_property_coerces_dword() -> None:
     """--type REG_DWORD coerces the string data to an int."""
     fake = _FakePs()

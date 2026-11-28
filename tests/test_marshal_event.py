@@ -20,11 +20,11 @@ from pwshpy.domain.enums import EventLevel
         (3, EventLevel.WARNING),
         (4, EventLevel.INFORMATION),
         (5, EventLevel.VERBOSE),
-        (99, EventLevel.INFORMATION),  # unknown -> INFORMATION
+        (99, EventLevel.UNKNOWN),  # unknown -> UNKNOWN, never a real level
     ],
 )
 def test_event_level(level: int, expected: EventLevel) -> None:
-    """Each win32 event Level maps to its EventLevel; unknown degrades to INFORMATION."""
+    """Each win32 event Level maps to its EventLevel; an unknown id reads UNKNOWN, not INFORMATION."""
     assert to_event_level(level) is expected
 
 

@@ -23,7 +23,7 @@ from pwshpy.adapters.native.marshal import E_ACCESSDENIED, from_registry_value_t
 from pwshpy.adapters.native.registry import RegistryBackend
 from pwshpy.adapters.native.registry_control import NativeRegistryController
 from pwshpy.domain.enums import RegistryValueType
-from pwshpy.domain.errors import NativeAccessDeniedError, NativeCallError
+from pwshpy.domain.errors import ConfigurationError, NativeAccessDeniedError, NativeCallError
 
 
 class _FakeRegError(Exception):
@@ -68,6 +68,16 @@ def test_set_value_writes_and_returns_record(monkeypatch: pytest.MonkeyPatch) ->
     assert fake.calls == [
         ("set_value", "HKCU\\Software\\pwshpy_test", "N", 42, from_registry_value_type(RegistryValueType.REG_DWORD))
     ]
+
+
+@pytest.mark.os_agnostic
+def test_set_value_refuses_the_unknown_type_and_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UNKNOWN is no registry type to write: a ConfigurationError, and the backend is never asked."""
+    fake = _FakeRegistry()
+    _use(monkeypatch, fake)
+    with pytest.raises(ConfigurationError, match="Unknown"):
+        NativeRegistryController().set_value("HKCU/Software/pwshpy_test", "N", 42, RegistryValueType.UNKNOWN)
+    assert fake.calls == []
 
 
 @pytest.mark.os_agnostic

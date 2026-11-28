@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from pwshpy.adapters.native.marshal import to_service_kind, to_service_start_type, to_service_state
+from pwshpy.adapters.native.marshal import (
+    from_service_start_type,
+    to_service_kind,
+    to_service_start_type,
+    to_service_state,
+)
 from pwshpy.domain.enums import ServiceKind, ServiceStartType, ServiceState
+from pwshpy.domain.errors import ConfigurationError
 
 
 @pytest.mark.os_agnostic
@@ -19,11 +25,11 @@ from pwshpy.domain.enums import ServiceKind, ServiceStartType, ServiceState
         (5, ServiceState.CONTINUE_PENDING),
         (6, ServiceState.PAUSE_PENDING),
         (7, ServiceState.PAUSED),
-        (999, ServiceState.STOPPED),  # unknown -> STOPPED
+        (999, ServiceState.UNKNOWN),  # unknown -> UNKNOWN, never a real state
     ],
 )
 def test_service_state(state: int, expected: ServiceState) -> None:
-    """Each win32 state id maps to its ServiceState; unknown degrades to STOPPED."""
+    """Each win32 state id maps to its ServiceState; an unknown id reads UNKNOWN, not STOPPED."""
     assert to_service_state(state) is expected
 
 
@@ -36,11 +42,11 @@ def test_service_state(state: int, expected: ServiceState) -> None:
         (2, ServiceStartType.AUTOMATIC),
         (3, ServiceStartType.MANUAL),
         (4, ServiceStartType.DISABLED),
-        (99, ServiceStartType.MANUAL),  # unknown -> MANUAL
+        (99, ServiceStartType.UNKNOWN),  # unknown -> UNKNOWN, never a real start type
     ],
 )
 def test_service_start_type(start_type: int, expected: ServiceStartType) -> None:
-    """Each win32 start id maps to its ServiceStartType; unknown degrades to MANUAL."""
+    """Each win32 start id maps to its ServiceStartType; an unknown id reads UNKNOWN, not MANUAL."""
     assert to_service_start_type(start_type) is expected
 
 
@@ -63,3 +69,17 @@ def test_service_start_type(start_type: int, expected: ServiceStartType) -> None
 def test_service_kind(service_type: int, expected: ServiceKind) -> None:
     """Service-type flags map to the primary kind, drivers first, interactive last."""
     assert to_service_kind(service_type) is expected
+
+
+@pytest.mark.os_agnostic
+def test_unknown_start_type_is_never_written() -> None:
+    """UNKNOWN only describes a value read back; asking to write it is a typed refusal, not a KeyError."""
+    with pytest.raises(ConfigurationError, match="Unknown"):
+        from_service_start_type(ServiceStartType.UNKNOWN)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("start_type", [m for m in ServiceStartType if m is not ServiceStartType.UNKNOWN])
+def test_every_real_start_type_round_trips(start_type: ServiceStartType) -> None:
+    """Every start type but UNKNOWN has a win32 id that reads back as the same member."""
+    assert to_service_start_type(from_service_start_type(start_type)) is start_type

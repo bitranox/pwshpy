@@ -97,7 +97,7 @@ class ActiveState(str, Enum):
     """A unit's ``ActiveState`` (org.freedesktop.systemd1(5)); a value not named here is :attr:`UNKNOWN`.
 
     ``maintenance`` and ``refreshing`` are named but, like UNKNOWN, fall to every mapping's default:
-    no rule or table here lists them, so they read as they did while the states were plain text.
+    no rule or table here lists them, so the service listing reports them as ``ServiceState.UNKNOWN``.
 
     Example:
         >>> ActiveState("failed") is ActiveState.FAILED, ActiveState("from-the-future") is ActiveState.UNKNOWN

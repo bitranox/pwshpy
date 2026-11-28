@@ -61,13 +61,19 @@ _UNIT_FILE_STATE = {
 
 
 def to_service_state(active_state: ActiveState) -> ServiceState:
-    """Map a systemd ``ActiveState`` to the canonical :class:`ServiceState` (an unmapped one is Stopped).
+    """Map a systemd ``ActiveState`` to the canonical :class:`ServiceState` (an unmapped one is Unknown).
+
+    ``maintenance``, ``refreshing`` and a state systemd adds later (:attr:`ActiveState.UNKNOWN`)
+    have no row in the table, so they read as :attr:`ServiceState.UNKNOWN` rather than as Stopped,
+    a state the unit never reported.
 
     Example:
         >>> to_service_state(ActiveState.ACTIVE).value, to_service_state(ActiveState.INACTIVE).value
         ('Running', 'Stopped')
+        >>> to_service_state(ActiveState.UNKNOWN).value
+        'Unknown'
     """
-    return _ACTIVE_STATE.get(active_state, ServiceState.STOPPED)
+    return _ACTIVE_STATE.get(active_state, ServiceState.UNKNOWN)
 
 
 def to_start_type(unit_file_state: UnitFileState) -> ServiceStartType | None:

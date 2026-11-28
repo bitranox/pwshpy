@@ -226,16 +226,33 @@ _MAX_WAIT_SECONDS = 2147483
 
 _EnumT = TypeVar("_EnumT", bound=Enum)
 
+#: UNKNOWN marks a value read back that pwshpy does not recognise; it names no type or start mode
+#: the OS could be told to use, so a write of it is refused before any adapter runs.
+_UNWRITABLE_VALUE_TYPES = frozenset({RegistryValueType.UNKNOWN})
+_UNWRITABLE_START_TYPES = frozenset({ServiceStartType.UNKNOWN})
 
-def _enum_arg(kind: type[_EnumT], value: _EnumT | str, *, name: str) -> _EnumT:
+
+def _enum_arg(kind: type[_EnumT], value: _EnumT | str, *, name: str, refuse: frozenset[_EnumT] = frozenset()) -> _EnumT:
     """Parse an enum-typed facade argument once, so adapters always receive the member.
 
     The adapters decide with identity (``access_type is AceType.DENY``). A ``str, Enum`` value
     string passes an unannotated caller's eye and the type checker of an untyped one, so without
     this parse ``"Deny"`` would be read as ALLOW and ``"directory"`` would create a file.
 
+    Args:
+        kind: The enum class the argument must belong to.
+        value: A member of ``kind`` or the value string of one.
+        name: The argument's name, used in the refusal text.
+        refuse: Members that are valid for reading but must not be passed in (an ``UNKNOWN``
+            that only marks a value read back unrecognised); they are refused like a value that
+            names no member and are left out of the "must be one of" list.
+
+    Returns:
+        The member of ``kind``.
+
     Raises:
-        ConfigurationError: ``value`` is neither a member nor the value of one.
+        ConfigurationError: ``value`` is neither a member nor the value of one, or names a member
+            in ``refuse``.
 
     Example:
         >>> _enum_arg(FileItemType, "directory", name="item_type") is FileItemType.DIRECTORY
@@ -244,12 +261,29 @@ def _enum_arg(kind: type[_EnumT], value: _EnumT | str, *, name: str) -> _EnumT:
         Traceback (most recent call last):
         ...
         pwshpy.domain.errors.ConfigurationError: item_type must be one of 'file', 'directory'; got 'folder'
+        >>> _enum_arg(FileItemType, "file", name="item_type", refuse=frozenset({FileItemType.FILE}))
+        Traceback (most recent call last):
+        ...
+        pwshpy.domain.errors.ConfigurationError: item_type must be one of 'directory'; got 'file'
     """
     try:
-        return kind(value)
+        member = kind(value)
     except ValueError as exc:
-        allowed = ", ".join(repr(member.value) for member in kind)
-        raise ConfigurationError(f"{name} must be one of {allowed}; got {value!r}") from exc
+        raise ConfigurationError(_enum_refusal(kind, value, name=name, refuse=refuse)) from exc
+    if member in refuse:
+        raise ConfigurationError(_enum_refusal(kind, member.value, name=name, refuse=refuse))
+    return member
+
+
+def _enum_refusal(kind: type[_EnumT], value: object, *, name: str, refuse: frozenset[_EnumT]) -> str:
+    """The "must be one of" text for a refused enum argument, listing only the members a caller may pass.
+
+    Example:
+        >>> _enum_refusal(FileItemType, "folder", name="item_type", refuse=frozenset())
+        "item_type must be one of 'file', 'directory'; got 'folder'"
+    """
+    allowed = ", ".join(repr(member.value) for member in kind if member not in refuse)
+    return f"{name} must be one of {allowed}; got {value!r}"
 
 
 def _check_wait_limit(timeout: float) -> None:
@@ -705,14 +739,15 @@ class Ps:
             NativeCallError: The hive is unknown, or the registry call failed (a
                 :class:`NativeAccessDeniedError` when access is denied).
             ConfigurationError: ``value_type`` is neither a :class:`RegistryValueType` nor its value
-                string; nothing is written.
+                string, or is ``UNKNOWN`` (which only marks a type read back unrecognised);
+                nothing is written.
 
         Example:
             >>> callable(build_ps().set_item_property)
             True
         """
         return self._registry_controller.set_value(
-            key, name, data, _enum_arg(RegistryValueType, value_type, name="value_type")
+            key, name, data, _enum_arg(RegistryValueType, value_type, name="value_type", refuse=_UNWRITABLE_VALUE_TYPES)
         )
 
     def remove_item_property(self, key: str, name: str) -> None:
@@ -915,13 +950,16 @@ class Ps:
             NativeCallError: The change was refused, the service could not be opened, or (on
                 Linux) ``start_type`` is neither ``AUTOMATIC`` nor ``DISABLED``.
             ConfigurationError: ``start_type`` is neither a :class:`ServiceStartType` nor its value
-                string; nothing is changed.
+                string, or is ``UNKNOWN`` (which only marks a start type read back unrecognised);
+                nothing is changed.
 
         Example:
             >>> callable(build_ps().set_service)
             True
         """
-        return self._service_controller.set_startup(name, _enum_arg(ServiceStartType, start_type, name="start_type"))
+        return self._service_controller.set_startup(
+            name, _enum_arg(ServiceStartType, start_type, name="start_type", refuse=_UNWRITABLE_START_TYPES)
+        )
 
     def get_win_event(self, log_name: str) -> Pipeline[EventLogEntry]:
         """Return a lazy, STREAMING pipeline over the system event log (native, portable).

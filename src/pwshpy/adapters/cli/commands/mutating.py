@@ -56,6 +56,19 @@ def _ps(ctx: click.Context) -> Ps:
     return get_cli_context(ctx).services.ps
 
 
+def _writable_values(kind: type[RegistryValueType] | type[ServiceStartType]) -> list[str]:
+    """The value strings a write may name: every member but ``UNKNOWN``.
+
+    UNKNOWN only marks a value read back that pwshpy does not recognise, so offering it as a
+    choice would invite a write the facade refuses anyway.
+
+    Example:
+        >>> "Unknown" in _writable_values(ServiceStartType), "Automatic" in _writable_values(ServiceStartType)
+        (False, True)
+    """
+    return [member.value for member in kind if member is not kind.UNKNOWN]
+
+
 # --- services ----------------------------------------------------------------
 
 
@@ -107,7 +120,7 @@ def cli_restart_service(ctx: click.Context, name: str) -> None:
 
 @click.command("set_service")
 @argument("name")
-@argument("startup_type", type=click.Choice([e.value for e in ServiceStartType]))
+@argument("startup_type", type=click.Choice(_writable_values(ServiceStartType)))
 @click.pass_context
 def cli_set_service_startup(ctx: click.Context, name: str, startup_type: str) -> None:
     """Set a service's startup type (Automatic/Manual/Disabled/...) (mutating)."""
@@ -135,7 +148,7 @@ def _coerce_registry_data(data: str, value_type: RegistryValueType) -> str | int
 @option(
     "--type",
     "value_type",
-    type=click.Choice([e.value for e in RegistryValueType]),
+    type=click.Choice(_writable_values(RegistryValueType)),
     default=RegistryValueType.REG_SZ.value,
     help=f"Registry value type (default {RegistryValueType.REG_SZ.value}).",
 )

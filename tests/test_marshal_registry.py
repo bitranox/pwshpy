@@ -9,11 +9,13 @@ from __future__ import annotations
 import pytest
 
 from pwshpy.adapters.native.marshal import (
+    from_registry_value_type,
     normalize_registry_data,
     to_registry_hive,
     to_registry_value_type,
 )
 from pwshpy.domain.enums import RegistryHive, RegistryValueType
+from pwshpy.domain.errors import ConfigurationError
 
 
 @pytest.mark.os_agnostic
@@ -38,9 +40,23 @@ def test_known_value_types_map_exactly(type_int: int, expected: RegistryValueTyp
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize("unknown", [-1, 99, 12345])
-def test_unknown_value_type_falls_back_to_none(unknown: int) -> None:
-    """An unrecognized REG_* id degrades to REG_NONE, never raises."""
-    assert to_registry_value_type(unknown) is RegistryValueType.REG_NONE
+def test_unknown_value_type_reads_as_unknown(unknown: int) -> None:
+    """An unrecognized REG_* id reads as UNKNOWN (not REG_NONE, a real type), never raises."""
+    assert to_registry_value_type(unknown) is RegistryValueType.UNKNOWN
+
+
+@pytest.mark.os_agnostic
+def test_unknown_value_type_is_never_written() -> None:
+    """UNKNOWN only describes a value read back; asking to write it is a typed refusal, not a KeyError."""
+    with pytest.raises(ConfigurationError, match="Unknown"):
+        from_registry_value_type(RegistryValueType.UNKNOWN)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("value_type", [m for m in RegistryValueType if m is not RegistryValueType.UNKNOWN])
+def test_every_real_value_type_round_trips(value_type: RegistryValueType) -> None:
+    """Every value type but UNKNOWN has a REG_* id that reads back as the same member."""
+    assert to_registry_value_type(from_registry_value_type(value_type)) is value_type
 
 
 @pytest.mark.os_agnostic

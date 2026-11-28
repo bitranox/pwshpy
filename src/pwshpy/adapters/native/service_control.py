@@ -356,6 +356,9 @@ class NativeServiceController:
 
     def set_startup(self, name: str, start_type: ServiceStartType) -> ServiceInfo:
         """Change ``name``'s startup type (Automatic/Manual/Disabled/...); return its new config."""
+        # Mapped before the service is opened: an unwritable start type (UNKNOWN) must surface as
+        # its own ConfigurationError, not be wrapped as a NativeCallError by the call's handler.
+        start_id = from_service_start_type(start_type)
         win32service = _load_win32service()
         scm = _open_scm(win32service)
         try:
@@ -365,7 +368,7 @@ class NativeServiceController:
                 win32service.ChangeServiceConfig(
                     handle,
                     no_change,
-                    from_service_start_type(start_type),
+                    start_id,
                     no_change,
                     None,
                     None,

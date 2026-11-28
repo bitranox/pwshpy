@@ -31,12 +31,14 @@ class NativeRegistryController:
 
     def set_value(self, key: str, name: str, data: _RegistryData, value_type: RegistryValueType) -> RegistryValue:
         """Create or overwrite the value ``name`` under ``key``; return the written record."""
+        # Mapped first: an unwritable type (UNKNOWN) is refused before the backend is touched.
+        type_id = from_registry_value_type(value_type)
         backend = load_registry_backend()
         normalized = normalize_key(key)
         split = split_hive(normalized)
         reg: Any = backend.registry_cls()
         try:
-            reg.set_value(normalized, name, data, from_registry_value_type(value_type))
+            reg.set_value(normalized, name, data, type_id)
         # OSError too: lib_registry lets a denied winreg.OpenKey escape raw, past RegistryError.
         except (backend.registry_error, OSError) as exc:
             raise native_error(str(exc) or type(exc).__name__, exc) from exc

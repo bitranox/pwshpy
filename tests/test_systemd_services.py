@@ -43,13 +43,13 @@ _HAS_JEEPNEY = importlib.util.find_spec("jeepney") is not None
         ("activating", ServiceState.START_PENDING),
         ("deactivating", ServiceState.STOP_PENDING),
         ("reloading", ServiceState.CONTINUE_PENDING),
-        ("maintenance", ServiceState.STOPPED),  # named by systemd, mapped by no table here
-        ("refreshing", ServiceState.STOPPED),
-        ("nonsense", ServiceState.STOPPED),
+        ("maintenance", ServiceState.UNKNOWN),  # named by systemd, mapped by no table here
+        ("refreshing", ServiceState.UNKNOWN),
+        ("nonsense", ServiceState.UNKNOWN),  # parses to ActiveState.UNKNOWN
     ],
 )
 def test_active_state_maps(active_state: str, state: ServiceState) -> None:
-    """A wire ActiveState, parsed, maps to the canonical ServiceState (unmapped or unknown -> Stopped)."""
+    """A wire ActiveState, parsed, maps to the canonical ServiceState (unmapped or unknown -> Unknown)."""
     assert to_service_state(ActiveState(active_state)) is state
 
 
@@ -99,10 +99,10 @@ def test_a_wire_state_parses_to_its_member_and_an_unknown_one_to_unknown(
 
 @pytest.mark.os_agnostic
 def test_unknown_states_read_off_the_bus_keep_a_service_listed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A ListUnits row and a unit file whose states this version does not know still list as Stopped.
+    """A ListUnits row and a unit file whose states this version does not know still list, as Unknown.
 
     The unknown LoadState matches no skip rule and the unknown UnitFileState no start type, as when
-    the states were compared as text.
+    the states were compared as text; the unknown ActiveState reads Unknown, never Stopped.
     """
     props: dict[tuple[str, str, str], Any] = {
         ("cold.service", _UNIT, "ActiveState"): "from-the-future",
@@ -118,8 +118,8 @@ def test_unknown_states_read_off_the_bus_keep_a_service_listed(monkeypatch: pyte
     )
     use_bus(monkeypatch, conn)
     assert [(s.name, s.display_name, s.status, s.start_type) for s in iter_services()] == [
-        ("new.service", "New daemon", ServiceState.STOPPED, None),
-        ("cold.service", "Cold daemon", ServiceState.STOPPED, None),
+        ("new.service", "New daemon", ServiceState.UNKNOWN, None),
+        ("cold.service", "Cold daemon", ServiceState.UNKNOWN, None),
     ]
 
 

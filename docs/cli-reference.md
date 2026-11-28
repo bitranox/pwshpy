@@ -393,14 +393,17 @@ pwshpy pack tool.py -o dist/tool.sh                          # ...or a POSIX .sh
 pwshpy unpack dist/tool.ps1 -o src/                          # get the sources back out (reads .ps1 or .sh)
 ```
 
-Their options: `exec [--cwd DIR] [--timeout S] [--wait-tree] [--json] -- PROGRAM ARGS...` runs in
-`DIR` and exits with the program's code; `--json` prints the `ProcessResult` record (argv, exit
-code, captured stdout and stderr, duration) instead of the program's output; `get_content PATH [--encoding E]` reads the file in encoding `E` (default UTF-8);
-`invoke_web_request URL [-X METHOD] [-H 'Name: value' ...] [--body TEXT] [--timeout S] [--json]`
+Their options: `exec [--cwd DIR] [--timeout S] [--wait-tree] [--max-output-bytes N] [--json] -- PROGRAM ARGS...`
+runs in `DIR` and exits with the program's code; `--max-output-bytes N` keeps only the first `N`
+bytes of each of stdout and stderr (the rest is read and discarded); `--json` prints the
+`ProcessResult` record (argv, exit code, captured stdout and stderr, duration, `truncated`) instead
+of the program's output - without `--json` a cut is not reported; `get_content PATH [--encoding E]` reads the file in encoding `E` (default UTF-8);
+`invoke_web_request URL [-X METHOD] [-H 'Name: value' ...] [--body TEXT] [--timeout S] [--max-bytes N] [--json]`
 prints the response body, or with `--json` the whole `WebResponse` record;
-`invoke_rest_method URL [-X METHOD] [-H 'Name: value' ...] [--body-json JSON] [--timeout S]` sends
-`--body-json` as `application/json` and prints the parsed JSON answer (`-X` defaults to `GET`, `-H`
-repeats); `wait_process PID [--timeout S]` waits for the process to exit and prints
+`invoke_rest_method URL [-X METHOD] [-H 'Name: value' ...] [--body-json JSON] [--timeout S] [--max-bytes N]`
+sends `--body-json` as `application/json` and prints the parsed JSON answer (`-X` defaults to
+`GET`, `-H` repeats); `--max-bytes N` fails with `ResponseTooLargeError` (exit 1) instead of keeping
+a body longer than `N` bytes, and at most `N + 1` bytes are read; `wait_process PID [--timeout S]` waits for the process to exit and prints
 `PID <pid> exited with <code>`.
 
 Exit code 110 (ETIMEDOUT) means an `OperationTimeoutError` on every OS: `exec --timeout N` exits
@@ -422,7 +425,8 @@ urllib does not follow - a refused 3xx such as a redirect loop, 304, 4xx and 5xx
 characters of the body, on one line. `--skip-http-error-check` (pwsh's `-SkipHttpErrorCheck`)
 prints such an answer instead, and `invoke_rest_method` then parses its body like any other; an
 empty or whitespace-only body (a 304) prints `null`, where `Invoke-RestMethod` returns the body
-text.
+text. With `--max-bytes N`, a body longer than `N` bytes, an error answer printed under
+`--skip-http-error-check` included, fails with `ResponseTooLargeError` (exit 1).
 `download_file` has no such flag: it always fails on such a status. It removes `DEST` only when
 it had opened that file itself (a transfer that breaks off, or a body that ends before its
 `Content-Length`); a refused connect or an HTTP error leaves an existing file of that name
@@ -482,8 +486,8 @@ also writes one `ErrorName: message` line (or a `pwshpy: ...` line from a runner
 | Code | Meaning | Raised by |
 |---|---|---|
 | 0 | success | every command |
-| 1 | any other failure: a `PwshPyError` (`NativeCallError`, `PlatformUnsupportedError`, `ConfigurationError`, ...), including a missing `sudo` behind `pwshpy --elevate` | every command |
-| 2 | a usage error: an unknown option, a value out of range (`--index 0`), an offset-less `--at` time | every command (click) |
+| 1 | any other failure: a `PwshPyError` (`NativeCallError`, `ResponseTooLargeError`, `PlatformUnsupportedError`, `ConfigurationError`, ...), including a missing `sudo` behind `pwshpy --elevate` | every command |
+| 2 | a usage error: an unknown option, a value out of range (`--index 0`, `--max-bytes 0`, `--max-output-bytes 0`), an offset-less `--at` time | every command (click) |
 | 13 | a refused native call (`NativeAccessDeniedError`, also a `PermissionError`; 5 on Windows), whatever the failed call reported (`EACCES`, `EPERM`, a pywin32 or COM `E_ACCESSDENIED`, a psutil `AccessDenied`, a systemd D-Bus `AccessDenied` or `InteractiveAuthorizationRequired`, a Secret Service D-Bus `AccessDenied` or `InteractiveAuthorizationRequired`), e.g. `get_acl` on a file in a directory the caller cannot enter, or `stop_service` as a non-root user | native commands; a shadow-utils refusal exits 1 |
 | 22 | a value the command accepted but the call refused (`ValueError`; 87 on Windows), e.g. `get_windows_update --timeout nan` | every command |
 | 64 | a relative or empty `-PwshPyUv` / `--pwshpy-uv` path | packed runners |

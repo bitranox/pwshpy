@@ -119,10 +119,13 @@ box (like the Windows mutating tests need a throwaway Windows VM).
   skipped, vendor units under `/usr/lib` are listed. **Mutate:** `StartUnit(name,"replace")` / `StopUnit` / `RestartUnit`;
   `EnableUnitFiles([name],false,false)` / `DisableUnitFiles([name],false)`; then `Reload()`. Each verb
   polls `ActiveState` until the unit settles, then returns its `ServiceInfo`.
-- **`ActiveState` -> `ServiceState`:** active->RUNNING, inactive/failed->STOPPED,
-  activating->START_PENDING, deactivating->STOP_PENDING, reloading->CONTINUE_PENDING.
-- **`UnitFileState` -> `ServiceStartType`:** enabled/enabled-runtime->AUTOMATIC, disabled/masked->
-  DISABLED, static/indirect/generated->MANUAL (documented fuzz).
+- **`ActiveState` -> `ServiceState`:** active->RUNNING, inactive/failed/maintenance->STOPPED,
+  activating->START_PENDING, deactivating->STOP_PENDING, reloading/refreshing->CONTINUE_PENDING; a
+  state systemd adds later reads as UNKNOWN.
+- **`UnitFileState` -> `ServiceStartType`:** enabled/enabled-runtime->AUTOMATIC,
+  disabled/masked/masked-runtime->DISABLED, static/indirect/generated/transient/linked/linked-runtime->
+  MANUAL (documented fuzz); any other state (alias, bad, one systemd adds later) reads as UNKNOWN, and
+  a unit with no unit file (an empty `UnitFileState`) has no start type (`None`).
 - **`ServiceInfo` gaps:** `service_type` is Windows-shaped and left `None` on Linux (Optional);
   `can_pause_continue` is `False`. **Scope:** system units (system bus); user units later.
 - **Gotcha (recorded):** a stopped unit *unloads*, so `GetUnit` then errors "not loaded". The

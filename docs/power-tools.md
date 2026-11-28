@@ -144,6 +144,20 @@ killed and raises `OperationTimeoutError` (its `.timeout` holds the limit), a su
 killed is not returned; the error carries the message and `.timeout` only. A program that runs and
 exits nonzero is no error: the result holds its `exit_code` until you call `.check()`.
 
+`max_output_bytes=N` keeps only the first `N` bytes of each of stdout and stderr; the rest is read
+and discarded, so the program never blocks on a full pipe, and `r.truncated` is True when either
+stream was cut (a UTF-8 character split by the cap is dropped). The default `None` captures
+everything. A value that is not a whole number `>= 1` (`0`, a bool, a float) raises
+`ConfigurationError` before the program starts:
+
+```python
+r = ps.exec(["journalctl", "-b"], max_output_bytes=1_000_000)
+r.truncated  # True when stdout or stderr was longer than 1 MB
+```
+
+CLI: `pwshpy exec --max-output-bytes N -- PROG ARGS`; the cut shows only in `--json` (the record's
+`truncated` field), and `--max-output-bytes 0` is a usage error (exit 2).
+
 CLI: `pwshpy exec -- git status` (put the program after `--` so its flags are not parsed by pwshpy).
 Piped or redirected, the program's stdout and stderr are written as UTF-8 bytes whatever the console
 code page (see [CLI Reference](cli-reference.md#portable-record-commands)).

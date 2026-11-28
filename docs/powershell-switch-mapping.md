@@ -50,17 +50,17 @@ Parameter sets (PS 7.x): Default (`-Name`), DisplayName, InputObject. PS 7 has
 INTEGRATE decisions plus the ServiceController fields worth carrying by default
 (the oracle compares these against `Get-Service | Select-Object *`):
 
-| Field                | Source (win32service)                     | Enum / note                                                   |
-|----------------------|-------------------------------------------|---------------------------------------------------------------|
-| `name`               | service key name (`EnumServicesStatusEx`) | the short name                                                |
-| `display_name`       | display name                              |                                                               |
-| `status`             | current state                             | `ServiceState` IntEnum (Stopped/Running/Paused/...)           |
-| `start_type`         | `QueryServiceConfig` start type           | `ServiceStartType` IntEnum (Boot/System/Auto/Manual/Disabled) |
-| `service_type`       | service type flags                        | `ServiceKind` IntEnum (KernelDriver/Win32OwnProcess/...)      |
-| `pid`                | `QueryServiceStatusEx` dwProcessId        | `None`/0 when not running                                     |
-| `can_stop`           | controls-accepted flags                   |                                                               |
-| `can_pause_continue` | controls-accepted flags                   |                                                               |
-| `required_services`  | `QueryServiceConfig` dependencies         | `list[str]` of service names                                  |
+| Field                | Source (win32service)                     | Enum / note                                                                 |
+|----------------------|-------------------------------------------|-----------------------------------------------------------------------------|
+| `name`               | service key name (`EnumServicesStatusEx`) | the short name                                                              |
+| `display_name`       | display name                              |                                                                             |
+| `status`             | current state                             | `ServiceState` str enum (Running/Stopped/Paused/.../Unknown)                |
+| `start_type`         | `QueryServiceConfig` start type           | `ServiceStartType` str enum (Boot/System/Automatic/Manual/Disabled/Unknown) |
+| `service_type`       | service type flags                        | `ServiceKind` str enum (KernelDriver/Win32OwnProcess/...)                   |
+| `pid`                | `QueryServiceStatusEx` dwProcessId        | `None`/0 when not running                                                   |
+| `can_stop`           | controls-accepted flags                   |                                                                             |
+| `can_pause_continue` | controls-accepted flags                   |                                                                             |
+| `required_services`  | `QueryServiceConfig` dependencies         | `list[str]` of service names                                                |
 
 Mutating verbs (`Start`/`Stop`/`Restart`/`Set`/`New`/`Remove-Service`) belong to
 the destructive-action design (handover section 3), NOT this read subsystem.

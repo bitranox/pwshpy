@@ -287,11 +287,11 @@ token.
 
 ## Files & output  *(portable)*
 
-| PowerShell                                        | pwshpy - Python (API)                                                                             | pwshpy - CLI                                                                                                             |
-|---------------------------------------------------|---------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
-| `Out-File -Encoding utf8` / `Set-Content`         | `ps.write_text(path, text, encoding="utf-8", newline="\n", bom=False)`                            | `pwshpy write_text PATH [--encoding E] [--bom] [--crlf]` (reads stdin, UTF-8 when piped; `--input-encoding` for another) |
-| `.. \| Out-File` (a large or unbounded stream)    | `ps.write_text_stream(path, chunks, encoding="utf-8", newline="\n", bom=False)`  (memory-bounded) | *library only*                                                                                                           |
-| `.. \| ConvertTo-Json \| Out-File` / `Export-Csv` | `ps.write_records(path, records, jsonl=True)`  (streams record-by-record)                         | *library only*                                                                                                           |
+| PowerShell                                        | pwshpy - Python (API)                                                                                      | pwshpy - CLI                                                                                                             |
+|---------------------------------------------------|------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
+| `Out-File -Encoding utf8` / `Set-Content`         | `ps.write_text(path, text, encoding="utf-8", newline=LineEnding.LF, bom=False)`                            | `pwshpy write_text PATH [--encoding E] [--bom] [--crlf]` (reads stdin, UTF-8 when piped; `--input-encoding` for another) |
+| `.. \| Out-File` (a large or unbounded stream)    | `ps.write_text_stream(path, chunks, encoding="utf-8", newline=LineEnding.LF, bom=False)`  (memory-bounded) | *library only*                                                                                                           |
+| `.. \| ConvertTo-Json \| Out-File` / `Export-Csv` | `ps.write_records(path, records, jsonl=True)`  (streams record-by-record)                                  | *library only*                                                                                                           |
 
 Always UTF-8, no BOM, LF by default - the same bytes on every OS (no `Out-File` UTF-16/BOM surprise).
 
@@ -342,15 +342,19 @@ takes a bool only: `"no"` or `1` is refused with `ConfigurationError`.
 
 ## Running an external program  *(portable)*
 
-| PowerShell                                       | pwshpy - Python (API)                                              | pwshpy - CLI                           |
-|--------------------------------------------------|--------------------------------------------------------------------|----------------------------------------|
-| `& prog arg1 arg2`                               | `ps.exec(argv, cwd=None, timeout=None, env=None, input_text=None)` | `pwshpy exec -- prog args`             |
-| `Start-Process -Wait` (waits for the whole tree) | `ps.exec(argv, wait_tree=True)`                                    | `pwshpy exec --wait-tree -- prog args` |
+| PowerShell                                       | pwshpy - Python (API)                                                                                      | pwshpy - CLI                                    |
+|--------------------------------------------------|------------------------------------------------------------------------------------------------------------|-------------------------------------------------|
+| `& prog arg1 arg2`                               | `ps.exec(argv, cwd=None, timeout=None, env=None, input_text=None, wait_tree=False, max_output_bytes=None)` | `pwshpy exec -- prog args`                      |
+| `Start-Process -Wait` (waits for the whole tree) | `ps.exec(argv, wait_tree=True)`                                                                            | `pwshpy exec --wait-tree -- prog args`          |
+| *(no equivalent)*                                | `ps.exec(argv, max_output_bytes=N)`                                                                        | `pwshpy exec --max-output-bytes N -- prog args` |
 
 `argv` is a LIST (no shell, no quoting hell); `.exit_code` is always set, `.stderr` is data,
 `.check()` raises `NativeCallError` on nonzero. A run that outlives `timeout` is killed and raises
 `OperationTimeoutError` (CLI `--timeout`, exit 110); the output written so far is not returned. `wait_tree=True` also waits for every process the program started
 (see [Power tools](docs/power-tools.md#psexec---run-a-program-without-the-quoting--lastexitcode-traps)).
+`max_output_bytes=N` keeps only the first `N` bytes of each of stdout and stderr (a UTF-8 character
+split by the cap is dropped) and sets `.truncated` when either was cut; the default `None` keeps
+everything.
 
 ## Shipping a script to a machine without Python  *(portable)*
 
@@ -377,17 +381,21 @@ directories no other account can modify (the packed script still gets the whole 
 
 ## Web requests  *(portable)*
 
-| PowerShell                            | pwshpy - Python (API)                                             | pwshpy - CLI                                              |
-|---------------------------------------|-------------------------------------------------------------------|-----------------------------------------------------------|
-| `Invoke-WebRequest -Uri U`            | `ps.invoke_web_request("U", method="GET", headers=..., body=...)` | `pwshpy invoke_web_request U [-X M] [-H 'K: V'] [--json]` |
-| `Invoke-RestMethod -Uri U -Body B`    | `ps.invoke_rest_method("U", method="GET", json_body=B)`  -> JSON  | `pwshpy invoke_rest_method U [-X M] [--body-json J]`      |
-| `Invoke-WebRequest -Uri U -OutFile F` | `ps.download_file("U", "F", chunk_size=65536)`  (streamed)        | `pwshpy download_file U F`                                |
+| PowerShell                            | pwshpy - Python (API)                                                             | pwshpy - CLI                                                              |
+|---------------------------------------|-----------------------------------------------------------------------------------|---------------------------------------------------------------------------|
+| `Invoke-WebRequest -Uri U`            | `ps.invoke_web_request("U", method="GET", headers=..., body=..., max_bytes=None)` | `pwshpy invoke_web_request U [-X M] [-H 'K: V'] [--max-bytes N] [--json]` |
+| `Invoke-RestMethod -Uri U -Body B`    | `ps.invoke_rest_method("U", method="GET", json_body=B, max_bytes=None)`  -> JSON  | `pwshpy invoke_rest_method U [-X M] [--body-json J] [--max-bytes N]`      |
+| `Invoke-WebRequest -Uri U -OutFile F` | `ps.download_file("U", "F", chunk_size=65536)`  (streamed)                        | `pwshpy download_file U F`                                                |
 
 `invoke_web_request` returns a typed `WebResponse` (url/status_code/text/headers).
 `invoke_rest_method` sends/receives JSON. Both raise `NativeCallError` for any status urllib does
 not follow (a refused 3xx such as a redirect loop, 304, 4xx, 5xx), as the cmdlets do, naming the
 status and the start of the body; `skip_http_error_check=True` (CLI `--skip-http-error-check`,
-pwsh's `-SkipHttpErrorCheck`) returns such an answer instead. `download_file` **streams** a big
+pwsh's `-SkipHttpErrorCheck`) returns such an answer instead. `max_bytes=N` (CLI `--max-bytes N`)
+raises `ResponseTooLargeError` (a `NativeCallError`; `.limit` holds `N`; CLI exit 1) instead of
+keeping a longer body, a returned error answer's included, so an endless body costs at most `N + 1`
+bytes; `0`, a bool or a non-integer raises `ConfigurationError` (CLI: a usage error, exit 2).
+`download_file` **streams** a big
 download straight to disk in fixed-size chunks (memory-bounded - never buffers the whole body),
 always raising on such a status; it removes `dest` only when it had opened that file itself (a
 transfer that breaks off or ends before its `Content-Length`), so a refused connect or an HTTP

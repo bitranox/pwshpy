@@ -56,7 +56,11 @@ Compare an enum field with its member, never with a display string. All are expo
 `ImageArchitecture`, `KnownFolder` (the .NET `SpecialFolder` names, `MyDocuments`) and
 `RunnerFormat`. In JSON an enum field is its value, so a `jq` filter on
 `--jsonl` output compares `.status == "Running"` for a service and `.status == "running"` for a
-process.
+process. `ServiceState`, `ServiceStartType`, `EventLevel` and `RegistryValueType` read a native
+value they do not name as `UNKNOWN` (`"Unknown"`), never as a real member; `set_service` and
+`set_item_property` refuse `UNKNOWN` with `ConfigurationError`, since it names no start type or
+value type to write. Two enums are inputs only: `LineEnding` (`LF`, `CRLF`, `CR`; the `newline` of
+`write_text` / `write_text_stream`) and `FileItemType` (the `item_type` of `new_item`).
 
 ### Process names
 
@@ -706,6 +710,9 @@ Every failure across both backends raises a subclass of `PwshPyError`, all expor
     message or an exit status is a plain `NativeCallError`: a non-zero exit of a shadow-utils
     command.
   - `OperationTimeoutError` - a call ran out of its `timeout` (`.timeout` holds the limit).
+  - `ResponseTooLargeError` - an `invoke_web_request` / `invoke_rest_method` body was longer than
+    the `max_bytes` the caller passed (`.limit` holds it); at most `max_bytes + 1` bytes were read
+    and nothing was kept, an error answer returned under `skip_http_error_check=True` included.
   - On an HTTP error status: `invoke_web_request` and `invoke_rest_method` raise
     `NativeCallError` for any status urllib does not follow (a refused 3xx such as a redirect
     loop, 304, 4xx, 5xx), as `Invoke-WebRequest` does, naming the status and the first 200
@@ -729,15 +736,18 @@ Every failure across both backends raises a subclass of `PwshPyError`, all expor
 - `FeatureUnavailableError` - a .NET call without the `[full]` extra.
 - `PlatformUnsupportedError` - a Windows-only call off Windows, a scheduled-task input the running
   OS has no analog for, or `KnownFolder.PROGRAMS` on Linux or macOS.
-- `ConfigurationError` - invalid configuration, scheduled-task inputs that contradict each other, or
-  a shortcut value a `.lnk` cannot store exactly.
+- `ConfigurationError` - invalid configuration, scheduled-task inputs that contradict each other,
+  a shortcut value a `.lnk` cannot store exactly, an enum argument naming no member (or `UNKNOWN`
+  for a write: `set_service`, `set_item_property`), a `newline` that is not a `LineEnding`, or a
+  `max_bytes` / `max_output_bytes` that is not a whole number `>= 1`; each is raised before
+  anything is written, sent or started.
 - `PackError` - a script could not be packed or unpacked.
 - `CimMethodNotAllowedError` - `ps.invoke_cim_method` was asked for a method outside the read-only
   allowlist; raised by the call itself, before WMI is contacted.
 
 No terminating-vs-non-terminating distinction, no `-ErrorAction Stop` to remember, no silently
 swallowed error. Catch a subclass before its parent (`NativeAccessDeniedError`,
-`OperationTimeoutError` and `ElevationDeclinedError` before `NativeCallError`):
+`OperationTimeoutError`, `ResponseTooLargeError` and `ElevationDeclinedError` before `NativeCallError`):
 
 ```python
 from pwshpy import NativeAccessDeniedError, NativeCallError, ps

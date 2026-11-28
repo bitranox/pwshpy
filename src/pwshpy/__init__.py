@@ -62,6 +62,7 @@ from .domain.errors import (
     PlatformUnsupportedError,
     PowerShellError,
     PwshPyError,
+    ResponseTooLargeError,
 )
 from .domain.packing import PackOptions
 from .domain.pipeline import Pipeline
@@ -193,6 +194,7 @@ __all__ = [
     "ElevationDeclinedError",
     "ElevationDirectoryError",
     "OperationTimeoutError",
+    "ResponseTooLargeError",
     "PowerShellError",
     "FeatureUnavailableError",
     "PlatformUnsupportedError",

@@ -267,6 +267,7 @@ def _fake_web_request(
     body: str | None = None,
     timeout: float = 30.0,
     skip_http_error_check: bool = False,
+    max_bytes: int | None = None,
 ) -> WebResponse:
     return WebResponse(url=url, status_code=200, text=f"{method} {body} skip={skip_http_error_check}")
 
@@ -279,6 +280,7 @@ def _fake_rest_method(
     json_body: object = None,
     timeout: float = 30.0,
     skip_http_error_check: bool = False,
+    max_bytes: int | None = None,
 ) -> object:
     return {"url": url, "echo": json_body, "skip": skip_http_error_check}
 

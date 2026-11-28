@@ -286,6 +286,31 @@ def _enum_refusal(kind: type[_EnumT], value: object, *, name: str, refuse: froze
     return f"{name} must be one of {allowed}; got {value!r}"
 
 
+def _check_byte_limit(limit: object, *, name: str) -> None:
+    """Refuse a byte cap that is not None and not a whole number of at least one byte.
+
+    A cap of 0 would refuse every non-empty answer and a negative one makes no sense; ``True``
+    is an ``int`` to Python but would mean a one-byte cap nobody asked for, so it is refused too.
+    Typed ``object`` because it guards callers the type checker never saw (a float from an
+    untyped caller would otherwise slip into a ``read(n)`` and fail there, far from the cause).
+
+    Raises:
+        ConfigurationError: ``limit`` is neither None nor an ``int`` (not a ``bool``) >= 1.
+
+    Example:
+        >>> _check_byte_limit(None, name="max_bytes")
+        >>> _check_byte_limit(1, name="max_bytes")
+        >>> _check_byte_limit(0, name="max_bytes")
+        Traceback (most recent call last):
+        ...
+        pwshpy.domain.errors.ConfigurationError: max_bytes must be None or a whole number of bytes >= 1; got 0
+    """
+    if limit is None:
+        return
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ConfigurationError(f"{name} must be None or a whole number of bytes >= 1; got {limit!r}")
+
+
 def _check_wait_limit(timeout: float) -> None:
     """Refuse a timeout outside ``(0, _MAX_WAIT_SECONDS]``; NaN fails both comparisons, so it is refused too.
 
@@ -2395,6 +2420,7 @@ class Ps:
         body: str | None = None,
         timeout: float = 30.0,
         skip_http_error_check: bool = False,
+        max_bytes: int | None = None,
     ) -> WebResponse:
         """Perform an HTTP request; return a typed WebResponse (native, portable; like Invoke-WebRequest).
 
@@ -2403,8 +2429,9 @@ class Ps:
         A redirect is followed only to an ``http``/``https`` URL; one to any other scheme is
         refused before anything connects to it, whatever ``skip_http_error_check`` says.
 
-        The whole body is read into memory, with no size limit; for a large file use
-        :meth:`download_file`, which streams it to disk in fixed-size chunks.
+        The whole body is read into memory: with no size limit by default, or at most
+        ``max_bytes`` of it; for a large file use :meth:`download_file`, which streams it to
+        disk in fixed-size chunks.
 
         Args:
             url: An ``http://`` or ``https://`` URL; any other scheme is refused.
@@ -2416,12 +2443,19 @@ class Ps:
             skip_http_error_check: True returns an answer urllib does not follow (a refused
                 3xx, 304, 4xx, 5xx) with its status and full body instead of raising (pwsh's
                 ``-SkipHttpErrorCheck``); default False.
+            max_bytes: The longest body kept, in bytes (a returned error answer's included);
+                None (default) is unlimited. A longer body raises after at most
+                ``max_bytes + 1`` bytes are read.
 
         Returns:
             A :class:`WebResponse` with ``status_code``, ``headers`` and ``text`` (the body
             decoded as UTF-8, undecodable bytes replaced).
 
         Raises:
+            ConfigurationError: ``max_bytes`` is not None and not a whole number >= 1; nothing
+                is sent.
+            ResponseTooLargeError: The body is longer than ``max_bytes`` (a
+                :class:`NativeCallError`).
             OperationTimeoutError: The connection or a read did not finish within ``timeout``.
             NativeCallError: The scheme (of ``url`` or of a redirect) is not http/https, the
                 request failed below HTTP (DNS, connection, TLS, an answer that is not HTTP,
@@ -2433,6 +2467,7 @@ class Ps:
             >>> callable(build_ps().invoke_web_request)
             True
         """
+        _check_byte_limit(max_bytes, name="max_bytes")
         return self._web_requester(
             url,
             method=method,
@@ -2440,6 +2475,7 @@ class Ps:
             body=body,
             timeout=timeout,
             skip_http_error_check=skip_http_error_check,
+            max_bytes=max_bytes,
         )
 
     def invoke_rest_method(
@@ -2451,6 +2487,7 @@ class Ps:
         json_body: Any = None,
         timeout: float = 30.0,
         skip_http_error_check: bool = False,
+        max_bytes: int | None = None,
     ) -> Any:
         """Perform an HTTP request; return the parsed JSON (native, portable; like Invoke-RestMethod).
 
@@ -2472,11 +2509,17 @@ class Ps:
             skip_http_error_check: True parses the body of an answer urllib does not follow
                 (a refused 3xx, 304, 4xx, 5xx) instead of raising (pwsh's
                 ``-SkipHttpErrorCheck``); default False.
+            max_bytes: The longest body read, in bytes, as in :meth:`invoke_web_request`; None
+                (default) is unlimited.
 
         Returns:
             The response body parsed as JSON; None when the body is empty or only whitespace.
 
         Raises:
+            ConfigurationError: ``max_bytes`` is not None and not a whole number >= 1; nothing
+                is sent.
+            ResponseTooLargeError: The body is longer than ``max_bytes`` (a
+                :class:`NativeCallError`).
             OperationTimeoutError: The connection or a read did not finish within ``timeout``.
             NativeCallError: The scheme (of ``url`` or of a redirect) is not http/https, the
                 request failed below HTTP, the server answered with a status urllib does not
@@ -2489,6 +2532,7 @@ class Ps:
             >>> callable(build_ps().invoke_rest_method)
             True
         """
+        _check_byte_limit(max_bytes, name="max_bytes")
         return self._rest_invoker(
             url,
             method=method,
@@ -2496,6 +2540,7 @@ class Ps:
             json_body=json_body,
             timeout=timeout,
             skip_http_error_check=skip_http_error_check,
+            max_bytes=max_bytes,
         )
 
     def download_file(self, url: str, dest: str | Path, *, chunk_size: int = 65536, timeout: float = 30.0) -> Path:

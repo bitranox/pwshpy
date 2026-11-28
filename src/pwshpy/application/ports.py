@@ -220,6 +220,7 @@ class WebRequester(Protocol):
         body: str | None = ...,
         timeout: float = ...,
         skip_http_error_check: bool = ...,
+        max_bytes: int | None = ...,
     ) -> WebResponse: ...
 
 
@@ -235,6 +236,7 @@ class RestInvoker(Protocol):
         json_body: Any = ...,
         timeout: float = ...,
         skip_http_error_check: bool = ...,
+        max_bytes: int | None = ...,
     ) -> Any: ...
 
 

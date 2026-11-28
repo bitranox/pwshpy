@@ -12,7 +12,7 @@ from exception_round_trips import deepcopy_round_trip, pickle_round_trip
 
 import pwshpy
 from pwshpy.adapters.logging.setup import InvalidLoggingConfigError
-from pwshpy.domain.errors import ConfigurationError, NativeCallError, OperationTimeoutError
+from pwshpy.domain.errors import ConfigurationError, NativeCallError, OperationTimeoutError, ResponseTooLargeError
 
 
 @pytest.mark.os_agnostic
@@ -62,6 +62,7 @@ _PROBLEMS = ["lib_log_rich.rate_limit: Input should be a valid tuple", "lib_log_
 _CUSTOM_INIT_ERRORS: list[BaseException] = [
     NativeCallError("refused", hresult=0x80070005),
     OperationTimeoutError("slow call", timeout=1.5),
+    ResponseTooLargeError("body too big", limit=1024),
     InvalidLoggingConfigError(_PROBLEMS),
 ]
 

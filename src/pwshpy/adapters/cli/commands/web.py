@@ -42,6 +42,12 @@ def _parse_headers(pairs: tuple[str, ...]) -> dict[str, str]:
         "(like -SkipHttpErrorCheck)."
     ),
 )
+@option(
+    "--max-bytes",
+    type=int,
+    default=None,
+    help="Fail instead of keeping a response body longer than this many bytes (default: no limit).",
+)
 @option("--json", "as_json", is_flag=True, default=False, help="Emit the full WebResponse record as JSON.")
 @click.pass_context
 def cli_invoke_web_request(
@@ -52,6 +58,7 @@ def cli_invoke_web_request(
     body: str | None,
     timeout: float,
     skip_http_error_check: bool,
+    max_bytes: int | None,
     as_json: bool,
 ) -> None:
     """Perform an HTTP request; print the body, or the full record with --json (like Invoke-WebRequest).
@@ -70,6 +77,7 @@ def cli_invoke_web_request(
         body=body,
         timeout=timeout,
         skip_http_error_check=skip_http_error_check,
+        max_bytes=max_bytes,
     )
     if as_json:
         emit([response], resolve_format(as_json=True, as_jsonl=False))
@@ -92,6 +100,12 @@ def cli_invoke_web_request(
         "(like -SkipHttpErrorCheck)."
     ),
 )
+@option(
+    "--max-bytes",
+    type=int,
+    default=None,
+    help="Fail instead of keeping a response body longer than this many bytes (default: no limit).",
+)
 @click.pass_context
 def cli_invoke_rest_method(
     ctx: click.Context,
@@ -101,6 +115,7 @@ def cli_invoke_rest_method(
     body_json: str | None,
     timeout: float,
     skip_http_error_check: bool,
+    max_bytes: int | None,
 ) -> None:
     """Perform an HTTP request and print the parsed JSON response (like Invoke-RestMethod)."""
     ps = get_cli_context(ctx).services.ps
@@ -112,6 +127,7 @@ def cli_invoke_rest_method(
         json_body=parsed_body,
         timeout=timeout,
         skip_http_error_check=skip_http_error_check,
+        max_bytes=max_bytes,
     )
     emit_json(result)
 

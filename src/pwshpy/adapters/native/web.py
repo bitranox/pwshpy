@@ -22,7 +22,7 @@ from typing import Any
 
 import orjson
 
-from ...domain.errors import NativeCallError, OperationTimeoutError
+from ...domain.errors import NativeCallError, OperationTimeoutError, ResponseTooLargeError
 from ...domain.records import WebResponse
 from .marshal import native_error
 
@@ -113,20 +113,50 @@ def _body_excerpt(raw: bytes) -> str:
     return f": {one_line[:_EXCERPT_CHARS]}{'...' if truncated else ''}"
 
 
+def _read_body(stream: Any, url: str, max_bytes: int | None) -> bytes:
+    """Read a response body whole, or (with ``max_bytes``) at most ``max_bytes + 1`` bytes of it.
+
+    One byte past the cap is enough to know the body is too long, so a huge or endless body
+    costs no more memory than the cap. ``read(n)`` may return fewer than ``n`` bytes before the
+    end (a chunked body arrives a chunk at a time), so it is called until the end or the extra
+    byte; a length check alone would read a short first chunk as the whole body.
+
+    Raises:
+        ResponseTooLargeError: The body is longer than ``max_bytes``.
+    """
+    if max_bytes is None:
+        return bytes(stream.read())
+    wanted = max_bytes + 1
+    chunks: list[bytes] = []
+    got = 0
+    while got < wanted:
+        chunk = bytes(stream.read(wanted - got))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    if got > max_bytes:
+        raise ResponseTooLargeError(
+            f"response body from {url!r} is larger than max_bytes={max_bytes}; it was not kept", limit=max_bytes
+        )
+    return b"".join(chunks)
+
+
 def _http_error_response(
-    url: str, exc: urllib.error.HTTPError, *, skip_http_error_check: bool, timeout: float
+    url: str, exc: urllib.error.HTTPError, *, skip_http_error_check: bool, timeout: float, max_bytes: int | None
 ) -> WebResponse:
     """Return the answer urllib raised as HTTPError, or raise it as the cmdlets do.
 
     urllib raises ``HTTPError`` for any status it does not follow (a refused 3xx such as a
     redirect loop, 304, 4xx, 5xx): each raises unless ``skip_http_error_check``, which returns
     the answer itself. A redirect to a scheme other than http/https never gets here: it is
-    refused before it is followed, whatever ``skip_http_error_check`` says.
+    refused before it is followed, whatever ``skip_http_error_check`` says. A returned answer's
+    body is read under ``max_bytes`` like any other; a raised one reads only its excerpt.
     """
     is_error = not skip_http_error_check
     try:
         # A raised error needs only the excerpt, so a huge error page is never read in full.
-        raw = exc.read(_EXCERPT_BYTES + 1) if is_error else exc.read()
+        raw = exc.read(_EXCERPT_BYTES + 1) if is_error else _read_body(exc, url, max_bytes)
     except _TRANSPORT_ERRORS as read_exc:  # the error body itself can stall or break off
         raise _transport_error(f"web request to {url!r}", read_exc, timeout) from read_exc
     finally:
@@ -152,6 +182,7 @@ def invoke_web_request(  # noqa: PLR0913 - mirrors the WebRequester port: Invoke
     body: str | None = None,
     timeout: float = 30.0,
     skip_http_error_check: bool = False,
+    max_bytes: int | None = None,
 ) -> WebResponse:
     """Perform an HTTP request and return a typed :class:`WebResponse` (like Invoke-WebRequest).
 
@@ -160,7 +191,9 @@ def invoke_web_request(  # noqa: PLR0913 - mirrors the WebRequester port: Invoke
     body, as ``Invoke-WebRequest`` does; with
     ``skip_http_error_check=True`` (pwsh's ``-SkipHttpErrorCheck``) the answer is returned
     with its status and full body instead. A transport failure raises ``NativeCallError``, a
-    timeout its subclass :class:`~pwshpy.domain.errors.OperationTimeoutError`.
+    timeout its subclass :class:`~pwshpy.domain.errors.OperationTimeoutError`. ``max_bytes``
+    (None: unlimited) caps the body kept, a returned error answer's included: a longer body raises
+    :class:`~pwshpy.domain.errors.ResponseTooLargeError` after at most ``max_bytes + 1`` bytes read.
 
     Example:
         >>> callable(invoke_web_request)
@@ -175,7 +208,7 @@ def invoke_web_request(  # noqa: PLR0913 - mirrors the WebRequester port: Invoke
     )
     try:
         with _open(request, timeout) as response:
-            raw = response.read()
+            raw = _read_body(response, url, max_bytes)
             return WebResponse(
                 url=url,
                 status_code=int(response.status),
@@ -183,7 +216,9 @@ def invoke_web_request(  # noqa: PLR0913 - mirrors the WebRequester port: Invoke
                 headers=dict(response.headers),
             )
     except urllib.error.HTTPError as exc:
-        return _http_error_response(url, exc, skip_http_error_check=skip_http_error_check, timeout=timeout)
+        return _http_error_response(
+            url, exc, skip_http_error_check=skip_http_error_check, timeout=timeout, max_bytes=max_bytes
+        )
     except _TRANSPORT_ERRORS as exc:
         raise _transport_error(f"web request to {url!r}", exc, timeout) from exc
 
@@ -196,6 +231,7 @@ def invoke_rest_method(  # noqa: PLR0913 - mirrors the RestInvoker port: Invoke-
     json_body: Any = None,
     timeout: float = 30.0,
     skip_http_error_check: bool = False,
+    max_bytes: int | None = None,
 ) -> Any:
     """Perform an HTTP request and return the parsed JSON body (like Invoke-RestMethod).
 
@@ -205,7 +241,8 @@ def invoke_rest_method(  # noqa: PLR0913 - mirrors the RestInvoker port: Invoke-
     True, in which case the error body is parsed like any other.  An empty or
     whitespace-only body (a 304, a 204, an empty error answer) returns None, where
     ``Invoke-RestMethod`` returns the body text (a whitespace-only body verbatim); any
-    other body that is not valid JSON raises ``NativeCallError``.
+    other body that is not valid JSON raises ``NativeCallError``. ``max_bytes`` caps the body as
+    in :func:`invoke_web_request`.
 
     Example:
         >>> callable(invoke_rest_method)
@@ -223,6 +260,7 @@ def invoke_rest_method(  # noqa: PLR0913 - mirrors the RestInvoker port: Invoke-
         body=body,
         timeout=timeout,
         skip_http_error_check=skip_http_error_check,
+        max_bytes=max_bytes,
     )
     if not response.text.strip():
         # Nothing to parse: pwsh hands back the body text here, pwshpy returns no value rather

@@ -197,6 +197,31 @@ class OperationTimeoutError(NativeCallError):
         self.timeout = timeout
 
 
+class ResponseTooLargeError(NativeCallError):
+    """An HTTP response body was longer than the ``max_bytes`` the caller allowed; it was not kept.
+
+    Raised by ``ps.invoke_web_request`` / ``ps.invoke_rest_method`` called with ``max_bytes``: at
+    most ``max_bytes + 1`` bytes are read, so a huge or endless body costs no more memory than
+    the cap. A subclass of :class:`NativeCallError`, like every other web failure, and its own
+    type so a caller can tell an oversized answer from a failed request.
+
+    Args:
+        message: The human-readable description (it names the URL and the limit).
+        limit: The ``max_bytes`` the body exceeded.
+
+    Attributes:
+        limit: The ``max_bytes`` the body exceeded.
+
+    Example:
+        >>> ResponseTooLargeError("too big", limit=1024).limit
+        1024
+    """
+
+    def __init__(self, message: str, *, limit: int) -> None:
+        super().__init__(message)
+        self.limit = limit
+
+
 class PowerShellError(PwshPyError):
     """A .NET hosted-PowerShell invocation failed.
 
@@ -325,4 +350,5 @@ __all__ = [
     "PlatformUnsupportedError",
     "PowerShellError",
     "PwshPyError",
+    "ResponseTooLargeError",
 ]

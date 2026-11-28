@@ -22,23 +22,30 @@ replaced, universal newlines), including whatever descendants write to the inher
 pipes until the tree is gone.  A process outside the tree (the gaps above) can still hold
 the pipes open; after the tree has exited the readers get :data:`_DRAIN_GRACE_SECONDS`
 to finish, then the result is returned with the output read so far and the readers are
-abandoned (daemon threads that end when that process closes the pipes).
+abandoned (daemon threads that end when that process closes the pipes). With
+``max_output_bytes`` each stream keeps its first N bytes and the rest is read and discarded,
+so the tree never blocks on a full pipe.
 
 Contents:
     * :class:`ProcessTree` - the per-OS strategy protocol.
+    * :class:`ChildLaunch` - what to start: argv, working directory, environment, stdin text.
     * :func:`run_process_tree` - the tree-waiting runner.
     * :func:`decode_output`, :func:`encode_input` - the text conversions ``subprocess`` uses.
+    * :class:`PipeReader` / :func:`start_feeder` - drain one output pipe (optionally capped) and
+      feed stdin on daemon threads; shared with the capped path of
+      :func:`~pwshpy.adapters.native.process_exec.run_process`.
 """
 
 from __future__ import annotations
 
+import codecs
 import os
 import subprocess  # nosec B404 - the strategies start argv lists, shell=False by construction
 import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from typing import IO, Protocol
+from typing import IO, NamedTuple, Protocol
 
 from ...domain.errors import NativeCallError, OperationTimeoutError
 from ...domain.records import ProcessResult
@@ -49,6 +56,23 @@ from .marshal import native_error
 # bounds the wait when a process that escaped the tree still holds them.
 _DRAIN_GRACE_SECONDS = 2.0
 _READ_CHUNK = 65536
+
+
+class ChildLaunch(NamedTuple):
+    """What to start and how: the argv list, its working directory, environment and stdin text.
+
+    One value for the four settings that only describe the child, so the runners that take them
+    (this module's tree runner and the capped path of ``run_process``) keep short signatures.
+
+    Example:
+        >>> ChildLaunch(["prog"]).input_text is None
+        True
+    """
+
+    args: Sequence[str]
+    cwd: str | None = None
+    env: Mapping[str, str] | None = None
+    input_text: str | None = None
 
 
 class ProcessTree(Protocol):
@@ -77,14 +101,21 @@ class ProcessTree(Protocol):
         ...
 
 
-def decode_output(data: bytes) -> str:
+def decode_output(data: bytes, *, cut: bool = False) -> str:
     """Decode captured output the way ``subprocess`` text mode does (UTF-8, universal newlines).
+
+    ``cut`` says the bytes were cut at a size cap rather than ending where the program stopped
+    writing: a UTF-8 sequence the cut split is then left out, not decoded as U+FFFD, since the
+    program wrote a whole character there.
 
     Example:
         >>> decode_output(b"a\\r\\nb\\rc\\xff")
         'a\\nb\\nc\\ufffd'
+        >>> decode_output("\u00e9".encode() + b"\\xc3", cut=True) == "\u00e9"
+        True
     """
-    return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    text = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(data, final=not cut)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def encode_input(text: str) -> bytes:
@@ -97,13 +128,35 @@ def encode_input(text: str) -> bytes:
     return text.replace("\n", os.linesep).encode("utf-8", errors="replace")
 
 
-class _Reader:
-    """Read one pipe to EOF on a daemon thread, keeping every chunk read so far."""
+class PipeReader:
+    """Read one pipe to EOF on a daemon thread, keeping every chunk read so far (or the first ``limit`` bytes).
 
-    def __init__(self, stream: IO[bytes] | None) -> None:
+    With a ``limit`` the reader keeps reading after it is reached and discards the rest: a reader
+    that stopped would leave the program blocked on a full pipe until its timeout, or forever.
+
+    Args:
+        stream: The pipe to read; None reads nothing.
+        limit: The most bytes kept; None keeps everything.
+
+    Example:
+        >>> import io
+        >>> reader = PipeReader(io.BytesIO(b"abcdef"), limit=4)
+        >>> reader.text(None), reader.truncated
+        ('abcd', True)
+    """
+
+    def __init__(self, stream: IO[bytes] | None, *, limit: int | None = None) -> None:
         self._chunks: list[bytes] = []
+        self._limit = limit
+        self._kept = 0
+        self._truncated = False
         self._thread = threading.Thread(target=self._pump, args=(stream,), daemon=True)
         self._thread.start()
+
+    @property
+    def truncated(self) -> bool:
+        """Whether bytes past ``limit`` arrived and were discarded."""
+        return self._truncated
 
     def _pump(self, stream: IO[bytes] | None) -> None:
         if stream is None:
@@ -111,17 +164,34 @@ class _Reader:
         read = getattr(stream, "read1", stream.read)
         try:
             while chunk := read(_READ_CHUNK):
-                self._chunks.append(chunk)
+                self._keep(chunk)
             stream.close()
         except (OSError, ValueError):
             return  # the pipe broke or was closed under us; keep what was read
 
-    def text(self, drain_deadline: float) -> str:
+    def _keep(self, chunk: bytes) -> None:
+        if self._limit is None:
+            self._chunks.append(chunk)
+            return
+        room = self._limit - self._kept
+        if len(chunk) > room:
+            self._truncated = True
+            chunk = chunk[:room]
+        if chunk:
+            self._chunks.append(chunk)
+            self._kept += len(chunk)
+
+    def finish(self, deadline: float | None) -> bool:
+        """Wait for EOF until ``deadline`` (monotonic; None waits as long as it takes); True once reached."""
+        self._thread.join(None if deadline is None else max(deadline - time.monotonic(), 0.0))
+        return not self._thread.is_alive()
+
+    def text(self, drain_deadline: float | None) -> str:
         """Return the output read so far, after letting the reader reach EOF until ``drain_deadline``."""
-        self._thread.join(max(drain_deadline - time.monotonic(), 0.0))
+        self.finish(drain_deadline)
         # A snapshot, not a needless copy: after a timed-out join the pump thread may still be
         # appending, and joining the live list would race it.
-        return decode_output(b"".join(list(self._chunks)))
+        return decode_output(b"".join(list(self._chunks)), cut=self._truncated)
 
 
 def _feed(stream: IO[bytes] | None, data: bytes) -> None:
@@ -134,7 +204,11 @@ def _feed(stream: IO[bytes] | None, data: bytes) -> None:
         pass  # the program exited or closed stdin without reading it all, as subprocess tolerates
 
 
-def _start_feeder(stream: IO[bytes] | None, input_text: str | None) -> None:
+def start_feeder(stream: IO[bytes] | None, input_text: str | None) -> None:
+    """Write ``input_text`` (if any) to the program's stdin on a daemon thread, then close it.
+
+    A thread, so a program that writes before it reads cannot deadlock against a blocked write.
+    """
     if input_text is None:
         return
     threading.Thread(target=_feed, args=(stream, encode_input(input_text)), daemon=True).start()
@@ -166,25 +240,20 @@ def _launch(
 
 
 def run_process_tree(
-    args: Sequence[str],
-    *,
-    cwd: str | None = None,
-    timeout: float | None = None,
-    env: Mapping[str, str] | None = None,
-    input_text: str | None = None,
+    launch: ChildLaunch, *, timeout: float | None = None, max_output_bytes: int | None = None
 ) -> ProcessResult:
-    """Run ``args`` and return once it AND every process it started have exited.
+    """Run ``launch.args`` and return once it AND every process it started have exited.
 
     Args:
-        args: Non-empty argv list, passed verbatim (no shell).
-        cwd: Working directory for the program.
+        launch: The program to start: a non-empty argv list passed verbatim (no shell), its
+            working directory, its full environment (replaces, not merges) and its stdin text.
         timeout: Seconds for the whole wait, tree included; on expiry the tree is killed.
-        env: Full environment for the program (replaces, not merges).
-        input_text: Text piped to the program's stdin.
+        max_output_bytes: The most bytes kept of each of stdout and stderr (the rest is read
+            and discarded); None keeps everything.
 
     Returns:
         The program's :class:`~pwshpy.domain.records.ProcessResult`; ``duration_s`` covers
-        the whole tree.
+        the whole tree, ``truncated`` says whether either stream was cut.
 
     Raises:
         OperationTimeoutError: ``timeout`` elapsed; every process in the tree was killed.
@@ -192,16 +261,18 @@ def run_process_tree(
 
     Example:
         >>> import sys
-        >>> run_process_tree([sys.executable, "-c", "print('hi')"]).stdout.strip()
+        >>> run_process_tree(ChildLaunch([sys.executable, "-c", "print('hi')"])).stdout.strip()
         'hi'
     """
     started = time.perf_counter()
     deadline = None if timeout is None else time.monotonic() + timeout
+    args = launch.args
     tree = _new_tree()
     try:
-        popen = _launch(tree, args, cwd=cwd, env=env, with_stdin=input_text is not None)
-        _start_feeder(popen.stdin, input_text)
-        stdout, stderr = _Reader(popen.stdout), _Reader(popen.stderr)
+        popen = _launch(tree, args, cwd=launch.cwd, env=launch.env, with_stdin=launch.input_text is not None)
+        start_feeder(popen.stdin, launch.input_text)
+        stdout = PipeReader(popen.stdout, limit=max_output_bytes)
+        stderr = PipeReader(popen.stderr, limit=max_output_bytes)
         if not tree.wait(deadline):
             tree.kill()
             raise OperationTimeoutError(
@@ -216,9 +287,18 @@ def run_process_tree(
             stdout=stdout.text(drain_deadline),
             stderr=stderr.text(drain_deadline),
             duration_s=time.perf_counter() - started,
+            truncated=stdout.truncated or stderr.truncated,
         )
     finally:
         tree.close()
 
 
-__all__ = ["ProcessTree", "decode_output", "encode_input", "run_process_tree"]
+__all__ = [
+    "ChildLaunch",
+    "PipeReader",
+    "ProcessTree",
+    "decode_output",
+    "encode_input",
+    "run_process_tree",
+    "start_feeder",
+]

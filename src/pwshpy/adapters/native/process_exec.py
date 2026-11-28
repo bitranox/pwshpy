@@ -8,7 +8,9 @@ takes an **argv list** (no shell, no quoting), always captures a real ``exit_cod
 and returns ``stderr`` as plain data in a :class:`~pwshpy.domain.records.ProcessResult`.
 
 Portable (stdlib ``subprocess``); works on every OS.  ``wait_tree=True`` waits for the
-whole process tree (:mod:`~pwshpy.adapters.native.process_tree`).
+whole process tree (:mod:`~pwshpy.adapters.native.process_tree`).  ``max_output_bytes`` keeps
+the first N bytes of each output stream; ``subprocess.run`` cannot cap, so a capped run drains
+its pipes with the tree runner's :class:`~pwshpy.adapters.native.process_tree.PipeReader`.
 
 Contents:
     * :func:`run_process` - run an external program and return a typed ProcessResult.
@@ -23,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from ...domain.errors import NativeCallError, OperationTimeoutError
 from ...domain.records import ProcessResult
 from .marshal import native_error
-from .process_tree import run_process_tree
+from .process_tree import ChildLaunch, PipeReader, run_process_tree, start_feeder
 
 
 def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent, all-optional exec parameters
@@ -34,6 +36,7 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
     env: Mapping[str, str] | None = None,
     input_text: str | None = None,
     wait_tree: bool = False,
+    max_output_bytes: int | None = None,
 ) -> ProcessResult:
     """Run an external program from an argv list and return a typed result.
 
@@ -49,10 +52,14 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
             cover that whole wait and kill the whole tree.  ``False`` (the default)
             waits for the started program only.  Coverage per OS is in
             :mod:`~pwshpy.adapters.native.process_tree`.
+        max_output_bytes: The most bytes kept of each of stdout and stderr; the rest is read
+            and discarded, so the child never blocks on a full pipe. None (the default) keeps
+            everything.
 
     Returns:
         A :class:`~pwshpy.domain.records.ProcessResult` with argv, exit_code,
-        captured stdout/stderr (UTF-8 text), and wall-clock ``duration_s``.
+        captured stdout/stderr (UTF-8 text), wall-clock ``duration_s``, and ``truncated``
+        (whether either stream was cut at ``max_output_bytes``).
 
     Raises:
         OperationTimeoutError: If ``timeout`` elapses (the child - with ``wait_tree``
@@ -68,9 +75,15 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
     args = list(argv)
     if not args:
         raise NativeCallError("run_process requires a non-empty argv list.")
+    launch = ChildLaunch(args, cwd=cwd, env=env, input_text=input_text)
     if wait_tree:
-        return run_process_tree(args, cwd=cwd, timeout=timeout, env=env, input_text=input_text)
+        return run_process_tree(launch, timeout=timeout, max_output_bytes=max_output_bytes)
     started = time.perf_counter()
+    if max_output_bytes is not None:
+        # subprocess.run cannot cap its capture, so a capped run drains the pipes itself.
+        popen = _start(launch)
+        start_feeder(popen.stdin, input_text)
+        return _collect_capped(popen, args, timeout=timeout, limit=max_output_bytes, started=started)
     try:
         completed = subprocess.run(  # noqa: S603  # nosec B603 - argv list, shell=False by construction
             args,
@@ -90,9 +103,7 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
         raise native_error(f"Failed to run {args[0]!r}: {exc}", exc) from exc
     except subprocess.TimeoutExpired as exc:
         # exc.timeout is the value subprocess enforced, so the attribute cannot drift from the message.
-        raise OperationTimeoutError(
-            f"Command {args!r} exceeded its {timeout}s timeout and was killed.", timeout=float(exc.timeout)
-        ) from exc
+        raise _timeout_error(args, float(exc.timeout)) from exc
     duration = time.perf_counter() - started
     return ProcessResult(
         argv=args,
@@ -100,6 +111,78 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
         stdout=completed.stdout or "",
         stderr=completed.stderr or "",
         duration_s=duration,
+    )
+
+
+def _timeout_error(args: list[str], timeout: float) -> OperationTimeoutError:
+    """The timeout error both paths raise, in the words the ``subprocess.run`` path has always used."""
+    return OperationTimeoutError(f"Command {args!r} exceeded its {timeout}s timeout and was killed.", timeout=timeout)
+
+
+def _start(launch: ChildLaunch) -> subprocess.Popen[bytes]:
+    """Start ``launch`` on fresh output pipes, mapping a failed start as the ``subprocess.run`` path does.
+
+    stdin is a pipe only when there is input, as ``subprocess.run(input=None)`` leaves it inherited.
+    """
+    args = list(launch.args)
+    try:
+        return subprocess.Popen(  # noqa: S603  # nosec B603 - argv list, shell=False by construction
+            args,
+            stdin=subprocess.PIPE if launch.input_text is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=launch.cwd,
+            env=dict(launch.env) if launch.env is not None else None,
+        )
+    except FileNotFoundError as exc:
+        raise native_error(f"Executable not found: {args[0]!r} ({exc})", exc) from exc
+    except OSError as exc:
+        raise native_error(f"Failed to run {args[0]!r}: {exc}", exc) from exc
+
+
+def _remaining(deadline: float | None) -> float | None:
+    """Seconds left until ``deadline`` (monotonic), never negative; None for no deadline."""
+    return None if deadline is None else max(deadline - time.monotonic(), 0.0)
+
+
+def _settled(popen: subprocess.Popen[bytes], readers: tuple[PipeReader, PipeReader], deadline: float | None) -> bool:
+    """Whether both pipes reached EOF and the child exited by ``deadline``.
+
+    The pipes first, as ``communicate`` reads them: a grandchild still holding one keeps the
+    run open after the child itself has exited, until the deadline.
+    """
+    if not all(reader.finish(deadline) for reader in readers):
+        return False
+    try:
+        popen.wait(_remaining(deadline))
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+def _collect_capped(
+    popen: subprocess.Popen[bytes], args: list[str], *, timeout: float | None, limit: int, started: float
+) -> ProcessResult:
+    """Collect a started child's result with each output stream kept to its first ``limit`` bytes.
+
+    Mirrors ``subprocess.run(capture_output=True, timeout=...)`` after its Popen: ``timeout``
+    covers reading the pipes to EOF and the child's exit, and on expiry the child (not its
+    descendants, as there) is killed and reaped before the timeout error is raised.
+    """
+    deadline = None if timeout is None else time.monotonic() + timeout
+    stdout = PipeReader(popen.stdout, limit=limit)
+    stderr = PipeReader(popen.stderr, limit=limit)
+    if not _settled(popen, (stdout, stderr), deadline):
+        popen.kill()
+        popen.wait()
+        raise _timeout_error(args, float(timeout) if timeout is not None else 0.0)
+    return ProcessResult(
+        argv=args,
+        exit_code=popen.wait(),
+        stdout=stdout.text(None),
+        stderr=stderr.text(None),
+        duration_s=time.perf_counter() - started,
+        truncated=stdout.truncated or stderr.truncated,
     )
 
 

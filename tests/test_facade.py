@@ -218,6 +218,7 @@ def _fake_exec(
     env: Mapping[str, str] | None = None,
     input_text: str | None = None,
     wait_tree: bool = False,
+    max_output_bytes: int | None = None,
 ) -> ProcessResult:
     return ProcessResult(argv=list(argv), exit_code=0, stdout=f"cwd={cwd}", stderr=f"wait_tree={wait_tree}")
 

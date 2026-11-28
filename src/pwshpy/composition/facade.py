@@ -2009,6 +2009,7 @@ class Ps:
         env: Mapping[str, str] | None = None,
         input_text: str | None = None,
         wait_tree: bool = False,
+        max_output_bytes: int | None = None,
     ) -> ProcessResult:
         """Run an external program from an argv list; return a typed result (native, portable).
 
@@ -2023,7 +2024,8 @@ class Ps:
         and ``timeout`` then covers the whole tree and kills it on expiry.
 
         ``stdout`` and ``stderr`` are captured whole in memory, with no size limit, as
-        ``subprocess.run`` does; send a program's large output to a file through its own options.
+        ``subprocess.run`` does, unless ``max_output_bytes`` keeps only the first N bytes of each;
+        send a program's large output to a file through its own options.
 
         Args:
             argv: The program and its arguments as a list, passed verbatim, never through a shell.
@@ -2034,10 +2036,14 @@ class Ps:
                 None inherits the caller's.
             input_text: Text written to the program's stdin; None gives it no input.
             wait_tree: Also wait for every process the program started.
+            max_output_bytes: The most bytes kept of each of stdout and stderr; the rest is
+                read and discarded, so the program never blocks on a full pipe. None (default)
+                keeps everything.
 
         Returns:
             A :class:`ProcessResult` with ``exit_code`` (the started program's own), ``stdout``,
-            ``stderr`` and ``duration_s``; a nonzero exit is returned, not raised.
+            ``stderr``, ``duration_s`` and ``truncated`` (True when either stream was cut at
+            ``max_output_bytes``); a nonzero exit is returned, not raised.
 
         Raises:
             OperationTimeoutError: ``timeout`` elapsed; the child (with ``wait_tree`` its
@@ -2046,6 +2052,8 @@ class Ps:
             NativeCallError: The executable was not found or could not be started.
             ValueError: ``timeout`` is outside ``(0, 2147483]`` (raised at the call, before the
                 program starts).
+            ConfigurationError: ``max_output_bytes`` is not None and not a whole number >= 1
+                (raised at the call, before the program starts).
 
         Example:
             >>> import sys
@@ -2054,7 +2062,16 @@ class Ps:
         """
         if timeout is not None:
             _check_wait_limit(timeout)
-        return self._process_runner(argv, cwd=cwd, timeout=timeout, env=env, input_text=input_text, wait_tree=wait_tree)
+        _check_byte_limit(max_output_bytes, name="max_output_bytes")
+        return self._process_runner(
+            argv,
+            cwd=cwd,
+            timeout=timeout,
+            env=env,
+            input_text=input_text,
+            wait_tree=wait_tree,
+            max_output_bytes=max_output_bytes,
+        )
 
     def pack_script(
         self, entry: str | Path, dest: str | Path | None = None, *, options: PackOptions = DEFAULT_PACK_OPTIONS

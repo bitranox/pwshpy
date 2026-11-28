@@ -5,7 +5,8 @@ child's stderr to stderr, and exits with the child's exit code (or emits the typ
 ``ProcessResult`` as JSON with ``--json``).  Piped or redirected, the child's output is
 written as UTF-8 bytes whatever the console code page (see
 :func:`~pwshpy.adapters.cli.output.emit_text`).  ``--wait-tree`` also waits for every process
-the program started, like ``Start-Process -Wait``.  Put the program after ``--`` so its own
+the program started, like ``Start-Process -Wait``; ``--max-output-bytes`` keeps only the first N
+bytes of each output stream (``truncated`` in the record says one was cut).  Put the program after ``--`` so its own
 flags are not parsed by pwshpy: ``pwshpy exec -- git status``.
 
 Contents:
@@ -38,10 +39,22 @@ from ._common import TIMEOUT_RANGE, resolve_format
     default=False,
     help="Wait until every process the program started has exited too (like Start-Process -Wait).",
 )
+@option(
+    "--max-output-bytes",
+    type=int,
+    default=None,
+    help="Keep only the first N bytes of each of stdout and stderr (default: everything).",
+)
 @option("--json", "as_json", is_flag=True, default=False, help="Emit the ProcessResult record as JSON.")
 @click.pass_context
 def cli_exec(
-    ctx: click.Context, argv: tuple[str, ...], cwd: str | None, timeout: float | None, wait_tree: bool, as_json: bool
+    ctx: click.Context,
+    argv: tuple[str, ...],
+    cwd: str | None,
+    timeout: float | None,
+    wait_tree: bool,
+    max_output_bytes: int | None,
+    as_json: bool,
 ) -> None:
     """Run an external program (put it after --) and exit with its code (like & / Start-Process).
 
@@ -51,7 +64,9 @@ def cli_exec(
         >>> CliRunner().invoke(cli_exec, ["--help"]).exit_code
         0
     """
-    result = get_cli_context(ctx).services.ps.exec(list(argv), cwd=cwd, timeout=timeout, wait_tree=wait_tree)
+    result = get_cli_context(ctx).services.ps.exec(
+        list(argv), cwd=cwd, timeout=timeout, wait_tree=wait_tree, max_output_bytes=max_output_bytes
+    )
     if as_json:
         emit([result], resolve_format(as_json=True, as_jsonl=False))
     else:

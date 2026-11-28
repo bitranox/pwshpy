@@ -24,9 +24,9 @@ from process_tree_programs import finished, is_stopped, parent_argv, wait_for_be
 from pwshpy.adapters.native.marshal import native_error
 from pwshpy.adapters.native.process_exec import run_process
 from pwshpy.adapters.native.process_tree import (
+    PipeReader,
     ProcessTree,
     _launch,  # pyright: ignore[reportPrivateUsage]
-    _Reader,  # pyright: ignore[reportPrivateUsage]
 )
 from pwshpy.composition import build_ps
 from pwshpy.domain.errors import NativeAccessDeniedError, NativeCallError, OperationTimeoutError
@@ -319,7 +319,7 @@ def test_tree_output_reader_returns_what_it_has_when_the_pipe_stays_open() -> No
     read_fd, write_fd = os.pipe()
     try:
         os.write(write_fd, b"partial\r\n")
-        reader = _Reader(os.fdopen(read_fd, "rb"))
+        reader = PipeReader(os.fdopen(read_fd, "rb"))
         started = time.monotonic()
         assert reader.text(time.monotonic() + 0.5) == "partial\n"
         assert time.monotonic() - started < 5.0

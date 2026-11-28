@@ -141,6 +141,7 @@ class ProcessRunner(Protocol):
         env: Mapping[str, str] | None = ...,
         input_text: str | None = ...,
         wait_tree: bool = ...,
+        max_output_bytes: int | None = ...,
     ) -> ProcessResult: ...
 
 

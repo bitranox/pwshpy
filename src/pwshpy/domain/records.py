@@ -295,7 +295,8 @@ class ProcessResult(PSRecord):
     PowerShell's ``$LASTEXITCODE``, which is not set for a native command in a
     pipeline), and ``stderr`` is plain captured data - never mistaken for a
     terminating error.  :meth:`check` raises on a nonzero exit, the opt-in
-    equivalent of ``$ErrorActionPreference='Stop'``.
+    equivalent of ``$ErrorActionPreference='Stop'``.  ``truncated`` is True when a run with
+    ``max_output_bytes`` cut stdout or stderr at the cap.
 
     Example:
         >>> r = ProcessResult(argv=["echo", "hi"], exit_code=0, stdout="hi\\n")
@@ -310,6 +311,7 @@ class ProcessResult(PSRecord):
     stdout: str = ""
     stderr: str = ""
     duration_s: float = 0.0
+    truncated: bool = False
 
     @property
     def succeeded(self) -> bool:

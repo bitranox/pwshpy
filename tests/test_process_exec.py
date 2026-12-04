@@ -21,7 +21,7 @@ import psutil
 import pytest
 from process_tree_programs import finished, is_stopped, parent_argv, wait_for_beats
 
-from pwshpy.adapters.native import _tree_reaper, process_exec, process_tree_windows
+from pwshpy.adapters.native import _tree_reaper, child_env
 from pwshpy.adapters.native.marshal import native_error
 from pwshpy.adapters.native.process_exec import run_process
 from pwshpy.adapters.native.process_tree import (
@@ -141,15 +141,11 @@ def test_a_posix_child_gets_only_the_given_env_though_the_caller_has_a_systemroo
     assert result.stdout.strip() == "<absent>"
 
 
-#: The three copies of the rule, one beside each Popen call.
+#: The two copies of the rule: the shared one, and the stdlib-only tree reaper's own.
 _CHILD_ENVIRONMENT_RULES = pytest.mark.parametrize(
     "rule",
-    [
-        process_exec.child_environment,
-        process_tree_windows.child_environment,
-        _tree_reaper.child_environment,
-    ],
-    ids=["process_exec", "process_tree_windows", "tree_reaper"],
+    [child_env.child_environment, _tree_reaper.child_environment],
+    ids=["child_env", "tree_reaper"],
 )
 
 

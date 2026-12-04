@@ -55,8 +55,9 @@ _KILL_DEADLINE_SECONDS = 10.0
 # The helper only ever runs on POSIX; the guards using this narrow the platform for pyright.
 _POSIX_ONLY = "the wait_tree helper runs on POSIX only"
 #: The variables no Windows program starts without (SYSTEMROOT: Winsock and Python's random
-#: source fail without it). The parent modules apply the same rule; this helper runs on POSIX,
-#: where it carries nothing, and keeps the rule beside its own Popen call all the same.
+#: source fail without it). The rule's shared copy is child_env.child_environment; this helper
+#: runs stdlib-only under -I and cannot import pwshpy, so it keeps its own copy (on POSIX, where
+#: it runs, the copy carries nothing). tests/test_process_exec.py runs both copies.
 _WINDOWS_START_VARIABLES = ("SYSTEMROOT",)
 
 

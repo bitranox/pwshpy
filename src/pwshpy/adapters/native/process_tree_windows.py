@@ -30,14 +30,13 @@ Contents:
 from __future__ import annotations
 
 import importlib
-import os
 import subprocess  # nosec B404 - starts the caller's argv list, shell=False by construction
-import sys
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ...domain.errors import NativeCallError, PlatformUnsupportedError
+from .child_env import child_environment
 from .marshal import native_error
 
 _CREATE_SUSPENDED = 0x00000004
@@ -47,35 +46,6 @@ _PROCESS_TERMINATE = 0x0001
 _POLL_SECONDS = 0.05
 _INHERIT_HANDLE = False  # the bInheritHandle argument; pywin32 takes it positionally only
 _TERMINATED_EXIT_CODE = 1
-#: The variables no Windows program starts without: lacking SYSTEMROOT, Winsock fails to load
-#: (WinError 10106) and Python stops at 'failed to get random numbers', before the first line runs.
-#: Each module that starts a child keeps its own copy: the tree reaper runs stdlib-only under -I and
-#: cannot import pwshpy, and bmk's envcheck follows only same-module helpers, so a shared helper
-#: would read as untraceable at every call. tests/test_process_exec.py runs all three copies.
-_WINDOWS_START_VARIABLES = ("SYSTEMROOT",)
-
-
-def child_environment(env: Mapping[str, str] | None) -> dict[str, str] | None:
-    """``env`` as the child's whole environment, plus the caller's SYSTEMROOT on Windows when it has none.
-
-    None stays None: the child inherits the caller's environment.
-
-    Example:
-        >>> child_environment(None) is None
-        True
-        >>> sys.platform == "win32" or child_environment({"A": "1"}) == {"A": "1"}
-        True
-    """
-    if env is None:
-        return None
-    given = dict(env)
-    carried = {name: os.environ[name] for name in _WINDOWS_START_VARIABLES if _lacks_on_windows(given, name)}
-    return {**carried, **given}
-
-
-def _lacks_on_windows(env: Mapping[str, str], name: str) -> bool:
-    """Whether a Windows child would start without ``name`` though the caller has it (names compare case-blind)."""
-    return sys.platform == "win32" and name in os.environ and all(key.upper() != name for key in env)
 
 
 def _load(name: str) -> Any:

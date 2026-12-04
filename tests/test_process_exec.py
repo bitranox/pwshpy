@@ -414,9 +414,13 @@ def test_a_launch_that_finds_no_thread_to_resume_raises_and_reaps(monkeypatch: p
     try:
         with pytest.raises(NativeCallError, match="no thread"):
             tree.launch([sys.executable, "-c", "pass"], cwd=None, env=None, with_stdin=False)
+        # Asked of the job, not by pid: Windows hands a freed pid to the next process at once, so
+        # psutil.pid_exists read True under parallel workers. It is asked before close(), whose
+        # KILL_ON_JOB_CLOSE would end a process launch failed to kill and hide the defect.
+        assert tree.wait(time.monotonic() + 5.0), "the suspended process is still alive in the job"
     finally:
         tree.close()
-    assert launched and not psutil.pid_exists(launched[0])
+    assert launched
 
 
 class _FailingLaunchTree:

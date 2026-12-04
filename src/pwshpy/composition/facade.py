@@ -2033,7 +2033,8 @@ class Ps:
             timeout: Seconds before the program (with ``wait_tree`` its whole tree) is killed, in
                 ``(0, 2147483]``; None waits without a limit.
             env: The program's whole environment (replaces the caller's, never merged);
-                None inherits the caller's.
+                None inherits the caller's. On Windows the caller's ``SYSTEMROOT`` is added
+                when the mapping has none, since no program starts without it.
             input_text: Text written to the program's stdin; None gives it no input.
             wait_tree: Also wait for every process the program started.
             max_output_bytes: The most bytes kept of each of stdout and stderr; the rest is

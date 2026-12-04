@@ -54,6 +54,10 @@ _POLL_SECONDS = 0.05
 _KILL_DEADLINE_SECONDS = 10.0
 # The helper only ever runs on POSIX; the guards using this narrow the platform for pyright.
 _POSIX_ONLY = "the wait_tree helper runs on POSIX only"
+#: The variables no Windows program starts without (SYSTEMROOT: Winsock and Python's random
+#: source fail without it). The parent modules apply the same rule; this helper runs on POSIX,
+#: where it carries nothing, and keeps the rule beside its own Popen call all the same.
+_WINDOWS_START_VARIABLES = ("SYSTEMROOT",)
 
 
 @dataclass(frozen=True)
@@ -297,9 +301,27 @@ def _start(request: _Request, *, new_session: bool) -> subprocess.Popen[bytes]:
     return subprocess.Popen(  # noqa: S603  # nosec B603 - the caller's argv list, no shell
         cast("list[str]", list(request.argv)),
         cwd=cast("str | None", request.cwd),
-        env=cast("dict[str, str] | None", request.env),
+        env=_child_environment(request.env),
         start_new_session=new_session,
     )
+
+
+def _child_environment(env: dict[object, object] | None) -> dict[str, str] | None:
+    """``env`` as the program's whole environment, plus the caller's SYSTEMROOT on Windows when it has none.
+
+    None stays None: the program inherits this helper's environment, which is the caller's.
+    """
+    if env is None:
+        return None
+    # cast: Popen checks every element itself and raises its own TypeError (see _Request).
+    given = cast("dict[str, str]", dict(env))
+    carried = {name: os.environ[name] for name in _WINDOWS_START_VARIABLES if _lacks_on_windows(given, name)}
+    return {**carried, **given}
+
+
+def _lacks_on_windows(env: Mapping[str, str], name: str) -> bool:
+    """Whether a Windows program would start without ``name`` though the caller has it (names compare case-blind)."""
+    return sys.platform == "win32" and name in os.environ and all(str(key).upper() != name for key in env)
 
 
 def _run(request: _Request) -> _Status:

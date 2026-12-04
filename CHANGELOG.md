@@ -6,6 +6,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- `ps.exec(..., env=...)` (and `run_process`, with or without `wait_tree`) on Windows adds the
+  caller's `SYSTEMROOT` to a mapping that has none (names compared case-blind), since no Windows
+  program starts without it (Winsock fails with WinError 10106, Python with "failed to get random
+  numbers"). The mapping is otherwise still the child's whole environment, and on Linux and macOS
+  nothing is added.
+
 ## [1.14.0] - 2026-11-29
 
 ### Added

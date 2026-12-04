@@ -119,6 +119,16 @@ _NEVER_INSTALL_UV = "-PwshPyNoInstallUv"
 _SYSTEM_WIDE_UV = "/usr/local/bin/uv"
 #: Variables that point the runner's uv lookup at an install directory.
 _UV_LOCATION_VARIABLES = ("XDG_BIN_HOME", "CARGO_HOME")
+#: What an isolated child environment keeps from the caller's: no Windows program starts without
+#: SYSTEMROOT (Winsock and Python's random source fail). Nothing else is inherited, so the
+#: environment a test builds stays exactly the one it asserts on.
+_START_VARIABLES = ("SYSTEMROOT",)
+
+
+def _start_environment() -> dict[str, str]:
+    """The caller's SYSTEMROOT, if it has one: the only variable an isolated child environment keeps."""
+    return {name: os.environ[name] for name in _START_VARIABLES if name in os.environ}
+
 
 if _PWSH is None or _UV is None:  # pragma: no cover - environment gate, not logic
     pytest.skip("the packer end-to-end test needs both pwsh and uv", allow_module_level=True)
@@ -1098,6 +1108,7 @@ def test_the_relaunch_stub_records_what_sudo_passed_and_points_pwsh_at_the_home(
     it), keeps every other variable and leaves none of its own behind."""
     stub = _sudo_stub(Path(pack_script(_project(tmp_path)).output_path))
     sudo_env = {
+        **_start_environment(),
         "PATH": "/usr/bin:/bin",
         "HOME": "/opt/caller-home",
         "XDG_CONFIG_HOME": "/opt/caller-home/conf ig",

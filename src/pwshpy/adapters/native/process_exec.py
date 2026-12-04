@@ -18,7 +18,9 @@ Contents:
 
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404 - this module's purpose is a controlled, shell-free process runner
+import sys
 import time
 from collections.abc import Mapping, Sequence
 
@@ -26,6 +28,12 @@ from ...domain.errors import NativeCallError, OperationTimeoutError
 from ...domain.records import ProcessResult
 from .marshal import native_error
 from .process_tree import ChildLaunch, PipeReader, run_process_tree, start_feeder
+
+#: The variables no Windows program starts without: lacking SYSTEMROOT, Winsock fails to load
+#: (WinError 10106) and Python stops at 'failed to get random numbers', before the first line runs.
+#: Each module that starts a child keeps its own copy beside its call, so the rule is read where
+#: the environment is handed over.
+_WINDOWS_START_VARIABLES = ("SYSTEMROOT",)
 
 
 def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent, all-optional exec parameters
@@ -45,7 +53,9 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
             through a shell, so there is no quoting/escaping to get wrong.
         cwd: Working directory for the child (defaults to the current directory).
         timeout: Optional seconds before the child is killed and the call raises.
-        env: Optional full environment mapping for the child (replaces, not merges).
+        env: Optional full environment mapping for the child (replaces, not merges); on
+            Windows the caller's ``SYSTEMROOT`` is added when the mapping has none, since no
+            program starts without it.
         input_text: Optional text piped to the child's stdin.
         wait_tree: When ``True``, return only after the program AND every process it
             started have exited (like ``Start-Process -Wait``), and let ``timeout``
@@ -92,7 +102,7 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
             encoding="utf-8",
             errors="replace",
             cwd=cwd,
-            env=dict(env) if env is not None else None,
+            env=_child_environment(env),
             input=input_text,
             timeout=timeout,
             check=False,
@@ -132,12 +142,35 @@ def _start(launch: ChildLaunch) -> subprocess.Popen[bytes]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=launch.cwd,
-            env=dict(launch.env) if launch.env is not None else None,
+            env=_child_environment(launch.env),
         )
     except FileNotFoundError as exc:
         raise native_error(f"Executable not found: {args[0]!r} ({exc})", exc) from exc
     except OSError as exc:
         raise native_error(f"Failed to run {args[0]!r}: {exc}", exc) from exc
+
+
+def _child_environment(env: Mapping[str, str] | None) -> dict[str, str] | None:
+    """``env`` as the child's whole environment, plus the caller's SYSTEMROOT on Windows when it has none.
+
+    None stays None: the child inherits the caller's environment.
+
+    Example:
+        >>> _child_environment(None) is None
+        True
+        >>> sys.platform == "win32" or _child_environment({"A": "1"}) == {"A": "1"}
+        True
+    """
+    if env is None:
+        return None
+    given = dict(env)
+    carried = {name: os.environ[name] for name in _WINDOWS_START_VARIABLES if _lacks_on_windows(given, name)}
+    return {**carried, **given}
+
+
+def _lacks_on_windows(env: Mapping[str, str], name: str) -> bool:
+    """Whether a Windows child would start without ``name`` though the caller has it (names compare case-blind)."""
+    return sys.platform == "win32" and name in os.environ and all(key.upper() != name for key in env)
 
 
 def _remaining(deadline: float | None) -> float | None:

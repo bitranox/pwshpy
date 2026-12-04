@@ -21,6 +21,7 @@ import psutil
 import pytest
 from process_tree_programs import finished, is_stopped, parent_argv, wait_for_beats
 
+from pwshpy.adapters.native import _tree_reaper, process_exec, process_tree_windows
 from pwshpy.adapters.native.marshal import native_error
 from pwshpy.adapters.native.process_exec import run_process
 from pwshpy.adapters.native.process_tree import (
@@ -94,6 +95,76 @@ def test_env_replaces_child_environment() -> None:
         env={**os.environ, "PWSHPY_EXEC_PROBE": "present"},
     )
     assert result.stdout.strip() == "present"
+
+
+_REPORTS_SYSTEMROOT = "import os; print(os.environ.get('SYSTEMROOT', '<absent>'))"
+#: Each way run_process starts a child: subprocess.run, the capped Popen, the process-tree strategy.
+_START_PATHS = pytest.mark.parametrize(
+    ("wait_tree", "max_output_bytes"), [(False, None), (False, 1024), (True, None)], ids=["run", "capped", "tree"]
+)
+
+
+@pytest.mark.os_windows
+@pytest.mark.skipif(sys.platform != "win32", reason="SYSTEMROOT is what a Windows program needs to start")
+@_START_PATHS
+def test_a_windows_child_given_an_env_without_systemroot_starts_with_the_callers(
+    wait_tree: bool, max_output_bytes: int | None
+) -> None:
+    """A mapping without SYSTEMROOT still starts a Python child on Windows, which sees the caller's value."""
+    result = run_process(
+        [sys.executable, "-c", _REPORTS_SYSTEMROOT],
+        env={"PWSHPY_EXEC_PROBE": "1"},
+        wait_tree=wait_tree,
+        max_output_bytes=max_output_bytes,
+        timeout=60,
+    )
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == os.environ["SYSTEMROOT"]
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX arm of the SYSTEMROOT rule")
+@_START_PATHS
+def test_a_posix_child_gets_only_the_given_env_though_the_caller_has_a_systemroot(
+    monkeypatch: pytest.MonkeyPatch, wait_tree: bool, max_output_bytes: int | None
+) -> None:
+    """Off Windows the mapping stays the child's whole environment: a caller's SYSTEMROOT is not added."""
+    monkeypatch.setenv("SYSTEMROOT", "/opt/not-windows")
+    result = run_process(
+        [sys.executable, "-c", _REPORTS_SYSTEMROOT],
+        env={"PWSHPY_EXEC_PROBE": "1"},
+        wait_tree=wait_tree,
+        max_output_bytes=max_output_bytes,
+        timeout=60,
+    )
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "<absent>"
+
+
+#: The three copies of the rule, one beside each Popen call.
+_CHILD_ENVIRONMENT_RULES = pytest.mark.parametrize(
+    "child_environment",
+    [
+        process_exec._child_environment,  # pyright: ignore[reportPrivateUsage]
+        process_tree_windows._child_environment,  # pyright: ignore[reportPrivateUsage]
+        _tree_reaper._child_environment,  # pyright: ignore[reportPrivateUsage]
+    ],
+    ids=["process_exec", "process_tree_windows", "tree_reaper"],
+)
+
+
+@pytest.mark.os_agnostic
+@_CHILD_ENVIRONMENT_RULES
+def test_on_windows_systemroot_is_added_only_to_a_mapping_without_it_in_any_case(
+    monkeypatch: pytest.MonkeyPatch, child_environment: Any
+) -> None:
+    """The caller's SYSTEMROOT joins a mapping that lacks it; one naming it in any case keeps its own value."""
+    caller = os.environ.get("SYSTEMROOT", "C:\\Windows")
+    monkeypatch.setenv("SYSTEMROOT", caller)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert child_environment(None) is None
+    assert child_environment({"A": "1"}) == {"SYSTEMROOT": caller, "A": "1"}
+    assert child_environment({"SystemRoot": "D:\\Win"}) == {"SystemRoot": "D:\\Win"}
 
 
 @pytest.mark.os_agnostic

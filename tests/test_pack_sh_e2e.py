@@ -78,6 +78,17 @@ if sys.platform != "win32":
 
 pytestmark = [pytest.mark.local_only, pytest.mark.os_posix]
 
+#: What an isolated child environment keeps from the caller's: no Windows program starts without
+#: SYSTEMROOT (Winsock and Python's random source fail). Nothing else is inherited, so the
+#: environment a test builds stays exactly the one it asserts on.
+_START_VARIABLES = ("SYSTEMROOT",)
+
+
+def _start_environment() -> dict[str, str]:
+    """The caller's SYSTEMROOT, if it has one: the only variable an isolated child environment keeps."""
+    return {name: os.environ[name] for name in _START_VARIABLES if name in os.environ}
+
+
 _UV = shutil.which("uv")
 
 if _UV is None or os.name != "posix":  # pragma: no cover - environment gate
@@ -422,6 +433,7 @@ def test_no_install_uv_fails_cleanly_when_uv_absent(tmp_path: Path) -> None:
         timeout=120,
         check=False,
         env={
+            **_start_environment(),
             "PATH": "/usr/bin:/bin",  # coreutils present; uv lives elsewhere (~/.local/bin)
             "HOME": str(barren),
             "XDG_BIN_HOME": str(barren / "xdgbin"),
@@ -641,6 +653,7 @@ def test_elevate_forwards_the_no_install_uv_switch(tmp_path: Path) -> None:
         timeout=120,
         check=False,
         env={
+            **_start_environment(),
             "PATH": os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]),
             "HOME": str(barren),
             "XDG_BIN_HOME": str(barren / "xdgbin"),
@@ -752,6 +765,7 @@ def _trust_env(tmp_path: Path, *path_first: Path, no_managed: bool = False) -> d
     barren = tmp_path / "home"
     barren.mkdir(exist_ok=True)
     environment = {
+        **_start_environment(),
         "PATH": os.pathsep.join([*map(str, path_first), "/usr/bin", "/bin"]),
         "HOME": str(barren),
         "XDG_BIN_HOME": str(barren / "xdgbin"),

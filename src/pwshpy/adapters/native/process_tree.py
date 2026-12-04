@@ -255,7 +255,8 @@ def run_process_tree(
 
     Args:
         launch: The program to start: a non-empty argv list passed verbatim (no shell), its
-            working directory, its full environment (replaces, not merges) and its stdin text.
+            working directory, its full environment (replaces, not merges; on Windows the caller's
+            ``SYSTEMROOT`` is added when it has none) and its stdin text.
         timeout: Seconds for the whole wait, tree included; on expiry the tree is killed.
         max_output_bytes: The most bytes kept of each of stdout and stderr (the rest is read
             and discarded); None keeps everything.

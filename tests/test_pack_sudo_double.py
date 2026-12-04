@@ -10,6 +10,7 @@ a second prompt, logged as ``PROMPT <command>``.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,16 @@ import pytest
 from elevation_doubles import second_prompts, write_fake_sudo
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="the sudo double is a POSIX sh script")
+
+#: What an isolated child environment keeps from the caller's: no Windows program starts without
+#: SYSTEMROOT (Winsock and Python's random source fail). Nothing else is inherited, so the
+#: environment a test builds stays exactly the one it asserts on.
+_START_VARIABLES = ("SYSTEMROOT",)
+
+
+def _start_environment() -> dict[str, str]:
+    """The caller's SYSTEMROOT, if it has one: the only variable an isolated child environment keeps."""
+    return {name: os.environ[name] for name in _START_VARIABLES if name in os.environ}
 
 
 def _call(sudo: Path, *args: str) -> int:
@@ -127,7 +138,7 @@ def test_the_double_models_env_reset_and_env_keep(
     sudo = write_fake_sudo(
         tmp_path, grant=False, cached=False, nopasswd="ALL", env_keep=env_keep, reset_home="reset-home"
     )
-    caller = {"PATH": "/usr/bin:/bin", "HOME": "caller-home", "KEPT": "k", "DROPPED": "d"}
+    caller = {**_start_environment(), "PATH": "/usr/bin:/bin", "HOME": "caller-home", "KEPT": "k", "DROPPED": "d"}
     seen = subprocess.run(  # noqa: S603 - the double
         [str(sudo), "-n", "/usr/bin/env"],
         capture_output=True,

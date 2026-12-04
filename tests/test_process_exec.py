@@ -143,11 +143,11 @@ def test_a_posix_child_gets_only_the_given_env_though_the_caller_has_a_systemroo
 
 #: The three copies of the rule, one beside each Popen call.
 _CHILD_ENVIRONMENT_RULES = pytest.mark.parametrize(
-    "child_environment",
+    "rule",
     [
-        process_exec._child_environment,  # pyright: ignore[reportPrivateUsage]
-        process_tree_windows._child_environment,  # pyright: ignore[reportPrivateUsage]
-        _tree_reaper._child_environment,  # pyright: ignore[reportPrivateUsage]
+        process_exec.child_environment,
+        process_tree_windows.child_environment,
+        _tree_reaper.child_environment,
     ],
     ids=["process_exec", "process_tree_windows", "tree_reaper"],
 )
@@ -156,15 +156,15 @@ _CHILD_ENVIRONMENT_RULES = pytest.mark.parametrize(
 @pytest.mark.os_agnostic
 @_CHILD_ENVIRONMENT_RULES
 def test_on_windows_systemroot_is_added_only_to_a_mapping_without_it_in_any_case(
-    monkeypatch: pytest.MonkeyPatch, child_environment: Any
+    monkeypatch: pytest.MonkeyPatch, rule: Any
 ) -> None:
     """The caller's SYSTEMROOT joins a mapping that lacks it; one naming it in any case keeps its own value."""
     caller = os.environ.get("SYSTEMROOT", "C:\\Windows")
     monkeypatch.setenv("SYSTEMROOT", caller)
     monkeypatch.setattr(sys, "platform", "win32")
-    assert child_environment(None) is None
-    assert child_environment({"A": "1"}) == {"SYSTEMROOT": caller, "A": "1"}
-    assert child_environment({"SystemRoot": "D:\\Win"}) == {"SystemRoot": "D:\\Win"}
+    assert rule(None) is None
+    assert rule({"A": "1"}) == {"SYSTEMROOT": caller, "A": "1"}
+    assert rule({"SystemRoot": "D:\\Win"}) == {"SystemRoot": "D:\\Win"}
 
 
 @pytest.mark.os_agnostic

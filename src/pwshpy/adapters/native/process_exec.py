@@ -31,8 +31,9 @@ from .process_tree import ChildLaunch, PipeReader, run_process_tree, start_feede
 
 #: The variables no Windows program starts without: lacking SYSTEMROOT, Winsock fails to load
 #: (WinError 10106) and Python stops at 'failed to get random numbers', before the first line runs.
-#: Each module that starts a child keeps its own copy beside its call, so the rule is read where
-#: the environment is handed over.
+#: Each module that starts a child keeps its own copy: the tree reaper runs stdlib-only under -I and
+#: cannot import pwshpy, and bmk's envcheck follows only same-module helpers, so a shared helper
+#: would read as untraceable at every call. tests/test_process_exec.py runs all three copies.
 _WINDOWS_START_VARIABLES = ("SYSTEMROOT",)
 
 
@@ -102,7 +103,7 @@ def run_process(  # noqa: PLR0913 - mirrors the ProcessRunner port: independent,
             encoding="utf-8",
             errors="replace",
             cwd=cwd,
-            env=_child_environment(env),
+            env=child_environment(env),
             input=input_text,
             timeout=timeout,
             check=False,
@@ -142,7 +143,7 @@ def _start(launch: ChildLaunch) -> subprocess.Popen[bytes]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=launch.cwd,
-            env=_child_environment(launch.env),
+            env=child_environment(launch.env),
         )
     except FileNotFoundError as exc:
         raise native_error(f"Executable not found: {args[0]!r} ({exc})", exc) from exc
@@ -150,15 +151,15 @@ def _start(launch: ChildLaunch) -> subprocess.Popen[bytes]:
         raise native_error(f"Failed to run {args[0]!r}: {exc}", exc) from exc
 
 
-def _child_environment(env: Mapping[str, str] | None) -> dict[str, str] | None:
+def child_environment(env: Mapping[str, str] | None) -> dict[str, str] | None:
     """``env`` as the child's whole environment, plus the caller's SYSTEMROOT on Windows when it has none.
 
     None stays None: the child inherits the caller's environment.
 
     Example:
-        >>> _child_environment(None) is None
+        >>> child_environment(None) is None
         True
-        >>> sys.platform == "win32" or _child_environment({"A": "1"}) == {"A": "1"}
+        >>> sys.platform == "win32" or child_environment({"A": "1"}) == {"A": "1"}
         True
     """
     if env is None:

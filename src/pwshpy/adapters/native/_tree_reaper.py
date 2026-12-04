@@ -301,12 +301,12 @@ def _start(request: _Request, *, new_session: bool) -> subprocess.Popen[bytes]:
     return subprocess.Popen(  # noqa: S603  # nosec B603 - the caller's argv list, no shell
         cast("list[str]", list(request.argv)),
         cwd=cast("str | None", request.cwd),
-        env=_child_environment(request.env),
+        env=child_environment(request.env),
         start_new_session=new_session,
     )
 
 
-def _child_environment(env: dict[object, object] | None) -> dict[str, str] | None:
+def child_environment(env: dict[object, object] | None) -> dict[str, str] | None:
     """``env`` as the program's whole environment, plus the caller's SYSTEMROOT on Windows when it has none.
 
     None stays None: the program inherits this helper's environment, which is the caller's.

@@ -6,6 +6,21 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- pwshpy no longer depends on `orjson`: every JSON byte it writes (`--json`, `--jsonl`,
+  `ps.write_records`, `config --format json`, REST request bodies) and every JSON text it reads (REST
+  responses, `--set` values, `--body-json`) goes through a codec on the standard library `json`
+  module that keeps orjson 3.13's output and refusals: compact UTF-8, NaN and infinity written as
+  `null`, `0.00001` and `1e-7` spelled as before, datetimes, UUIDs, enums and dataclasses written
+  natively, integers outside `-2**63 .. 2**64-1` and keys that are not `str` refused, and `NaN`,
+  `Infinity`, `1e400` and lone surrogate escapes refused when read. A value pwshpy refuses to write
+  now raises `JsonEncodeError` (from `pwshpy.adapters.native.json_codec`, a `TypeError` as
+  `orjson.JSONEncodeError` was) with the same message; a refused read raises `json.JSONDecodeError`
+  (a `ValueError`, as before). A tuple now counts as a nesting level toward the 254-level limit.
+  orjson still reaches an install on Python 3.13 and older through `lib_layered_config` and
+  `lib_log_rich`.
+
 ### Fixed
 
 - `ps.exec(..., env=...)` (and `run_process`, with or without `wait_tree`) on Windows adds the

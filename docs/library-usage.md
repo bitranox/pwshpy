@@ -43,7 +43,7 @@ Records include `ProcessInfo`, `NetConnection`, `NetAdapter`, `NetIpAddress`, `D
 canonical values regardless of the host locale. `to_dict()` writes a mapping key holding a byte
 that is not valid UTF-8 (in an open property bag such as `CimInstance.properties`, decoded with
 `surrogateescape`) as one U+FFFD per such byte, keeping a key that then collides with another as
-`<key>~2` (`~3`, ...), so `orjson.dumps(record.to_dict())` never fails over a key. A string
+`<key>~2` (`~3`, ...), so `json.dumps(record.to_dict())` never fails over a key. A string
 value holding such a byte is left as it is; `ps.write_records` and the CLI's JSON output repair
 it (below).
 

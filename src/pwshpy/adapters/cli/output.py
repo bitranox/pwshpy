@@ -89,7 +89,7 @@ class RecordFormat(enum.Enum):
 
 def _dumps(record: PSRecord, position: int) -> bytes:
     # record_json_bytes, not record.model_dump_json(): its bytes match for every ordinary record,
-    # but it writes an integer outside orjson's 64-bit range where this raises, and refuses a lone
+    # but it writes an integer outside the 64-bit range where this raises, and refuses a lone
     # surrogate where this writes U+FFFD. tests/test_record_json_bytes.py pins each case. The
     # warning goes to stderr so the JSON on stdout stays parseable and the stream goes on.
     result = record_json_bytes(record)

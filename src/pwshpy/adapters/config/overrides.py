@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import cast
 
-import orjson
 from lib_layered_config import Config
+
+from ..native import json_codec
 
 CoercedValue = str | int | float | bool | None | list[object] | dict[str, object]
 """Union of types that :func:`coerce_value` can produce."""
@@ -80,8 +81,10 @@ def parse_override(raw: str) -> ConfigOverride:
 def coerce_value(raw: str) -> CoercedValue:
     """Coerce a raw string value using JSON parsing with string fallback.
 
-    Attempts ``orjson.loads`` first (handling booleans, numbers, null, arrays,
-    objects). Falls back to the raw string if JSON parsing fails.
+    Attempts a JSON parse first (handling booleans, numbers, null, arrays, objects), with
+    :func:`~pwshpy.adapters.native.json_codec.loads`, which refuses what JSON does not hold:
+    ``NaN``, ``Infinity`` and ``1e400`` stay text, and an integer beyond 64 bits reads as a float.
+    Falls back to the raw string if JSON parsing fails.
 
     Args:
         raw: Raw value string from CLI.
@@ -108,8 +111,8 @@ def coerce_value(raw: str) -> CoercedValue:
     if raw == "":
         return ""
     try:
-        return orjson.loads(raw)
-    except (orjson.JSONDecodeError, ValueError):
+        return cast("CoercedValue", json_codec.loads(raw))
+    except ValueError:  # json.JSONDecodeError is a ValueError
         return raw
 
 

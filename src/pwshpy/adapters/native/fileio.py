@@ -7,7 +7,7 @@ bytes on different machines.  These helpers fix the encoding to a stable invaria
 UTF-8, no BOM, LF newlines, on every OS and Python version, unless you explicitly
 ask otherwise.
 
-Portable (stdlib + ``orjson``); works on every OS.  Every native failure maps to
+Portable (stdlib only); works on every OS.  Every native failure maps to
 :class:`~pwshpy.domain.errors.NativeCallError`: an unknown or non-text encoding
 (``LookupError``), text the encoding cannot represent (``UnicodeEncodeError``) and an
 ``OSError`` from opening or writing the file (a refusal is a ``NativeAccessDeniedError``).
@@ -244,8 +244,9 @@ def write_records(path: str | Path, records: Iterable[PSRecord], *, jsonl: bool 
         The :class:`~pathlib.Path` written.
 
     Raises:
-        orjson.JSONEncodeError: A record holds a value orjson cannot write other than a lone
-            surrogate (an integer outside the 64-bit range); the records before it are written.
+        TypeError: A record holds a value JSON output cannot carry other than a lone surrogate (an
+            integer outside the 64-bit range; ``json_codec.JsonEncodeError``); the records before
+            it are written.
         NativeCallError: The file cannot be opened or written. A pwshpy error the ``records``
             source raises passes through unchanged.
 

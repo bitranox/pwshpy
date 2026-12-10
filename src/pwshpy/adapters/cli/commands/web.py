@@ -12,9 +12,9 @@ Contents:
 
 from __future__ import annotations
 
-import orjson
 import rich_click as click
 
+from ...native import json_codec
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
 from ..output import emit, emit_json, emit_text
@@ -119,7 +119,7 @@ def cli_invoke_rest_method(
 ) -> None:
     """Perform an HTTP request and print the parsed JSON response (like Invoke-RestMethod)."""
     ps = get_cli_context(ctx).services.ps
-    parsed_body = orjson.loads(body_json) if body_json is not None else None
+    parsed_body = json_codec.loads(body_json) if body_json is not None else None
     result = ps.invoke_rest_method(
         url,
         method=method,

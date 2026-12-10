@@ -217,7 +217,7 @@ def test_parse_override_unicode_value() -> None:
 
 @pytest.mark.os_agnostic
 def test_parse_override_value_with_newline_json() -> None:
-    """JSON string with escaped newline is parsed by orjson as a real newline."""
+    """JSON string with escaped newline is parsed as a real newline."""
     result = parse_override('s.key="line1\\nline2"')
 
     assert result.value == "line1\nline2"
@@ -355,3 +355,26 @@ def test_apply_overrides_keeps_sibling_keys_that_share_a_prefix_of_letters() -> 
     result = apply_overrides(_make_config({}), ("a.b=1", "a.bc.d=2"))
 
     assert result["a"] == {"b": 1, "bc": {"d": 2}}
+
+
+# ======================== coerce_value: JSON as orjson read it ========================
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "-Infinity", "1e400"])
+def test_coerce_value_keeps_a_non_finite_number_as_text(raw: str) -> None:
+    """Not JSON numbers: the value stays the text typed, never float('nan') or inf."""
+    assert coerce_value(raw) == raw
+
+
+@pytest.mark.os_agnostic
+def test_coerce_value_reads_an_integer_beyond_64_bits_as_a_float() -> None:
+    value = coerce_value("18446744073709551616")
+    assert value == 1.8446744073709552e19
+    assert isinstance(value, float)
+
+
+@pytest.mark.os_agnostic
+def test_coerce_value_keeps_the_text_of_a_lone_surrogate_escape() -> None:
+    raw = '"' + chr(92) + 'ud800"'
+    assert coerce_value(raw) == raw

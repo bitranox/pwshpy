@@ -51,7 +51,7 @@ class PSRecord(BaseModel):
 
     Frozen so records behave as value objects.  ``to_dict`` yields a
     JSON-serializable mapping (``datetime`` -> ISO string, enum -> its value),
-    ready for ``orjson`` or a rich table.
+    ready for a JSON writer or a rich table.
 
     Example:
         >>> class Point(PSRecord):

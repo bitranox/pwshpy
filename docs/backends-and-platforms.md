@@ -117,7 +117,7 @@ and `$global:` state is no longer shared between them.
 
 - Targets **Python 3.10 and newer**.
 - Base runtime deps: `psutil`, `rich-click`, `click`, `rich`, `lib_cli_exit_tools`, `lib_log_rich`,
-  `python-dotenv`, `lib_layered_config`, `pydantic`, `orjson` and `defusedxml`, plus `pywin32` /
+  `python-dotenv`, `lib_layered_config`, `pydantic` and `defusedxml`, plus `pywin32` /
   `wmi` / `lib_registry` on Windows only and `jeepney` (systemd and Secret Service over D-Bus) on
   Linux only.
 - The `[full]` extra adds `pythonnet` + `clr-loader` for .NET; a .NET call also needs the .NET 10

@@ -1,8 +1,8 @@
 """native web requests over the standard library (portable, no extra dependency).
 
 Typed equivalents of ``Invoke-WebRequest`` (returns a :class:`WebResponse`) and
-``Invoke-RestMethod`` (returns the parsed JSON).  Built on ``urllib.request`` +
-``orjson``; the URL scheme is restricted to http/https.
+``Invoke-RestMethod`` (returns the parsed JSON).  Built on ``urllib.request`` and the
+stdlib JSON codec (:mod:`.json_codec`); the URL scheme is restricted to http/https.
 
 Contents:
     * :func:`invoke_web_request` - an HTTP request returning a typed WebResponse.
@@ -12,6 +12,7 @@ Contents:
 from __future__ import annotations
 
 import http.client
+import json
 import shutil
 import urllib.error
 import urllib.parse
@@ -20,10 +21,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
-import orjson
-
 from ...domain.errors import NativeCallError, OperationTimeoutError, ResponseTooLargeError
 from ...domain.records import WebResponse
+from . import json_codec
 from .marshal import native_error
 
 
@@ -268,7 +268,7 @@ def invoke_rest_method(  # noqa: PLR0913 - mirrors the RestInvoker port: Invoke-
     outgoing = dict(headers or {})
     body: str | None = None
     if json_body is not None:
-        body = orjson.dumps(json_body).decode("utf-8")
+        body = json_codec.dumps(json_body).decode("utf-8")
         outgoing.setdefault("Content-Type", "application/json")
     response = invoke_web_request(
         url,
@@ -284,8 +284,8 @@ def invoke_rest_method(  # noqa: PLR0913 - mirrors the RestInvoker port: Invoke-
         # than adopt pwsh's text fallback (every other non-JSON body still raises).
         return None
     try:
-        return orjson.loads(response.text)
-    except orjson.JSONDecodeError as exc:
+        return json_codec.loads(response.text)
+    except json.JSONDecodeError as exc:
         raise native_error(f"response from {url!r} is not JSON: {exc}", exc) from exc
 
 

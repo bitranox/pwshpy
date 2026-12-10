@@ -3,7 +3,7 @@
 [154] A key holding a byte that is not valid UTF-8 (a lone surrogate from ``surrogateescape``) is
 written as one U+FFFD per undecodable byte, a repaired key that collides with another keeps its entry
 as ``<key>~2`` (``~3``, ...), exactly as the output layer writes such a key. So a library caller's
-``orjson.dumps(record.to_dict())`` never raises over a key. The warning that names the record and
+``json.dumps(record.to_dict())`` never raises over a key. The warning that names the record and
 field stays in the output layer (the domain prints nothing): ``--json``, ``--jsonl``, the human table
 and ``write_records`` still report a repaired key.
 """
@@ -15,7 +15,6 @@ import json
 from contextlib import redirect_stderr
 from typing import Annotated, Any
 
-import orjson
 import pytest
 from click.testing import CliRunner
 from fake_services import services_with_ps
@@ -23,6 +22,7 @@ from pydantic import Field
 
 from pwshpy.adapters.cli.output import RecordFormat, emit
 from pwshpy.adapters.cli.root import cli
+from pwshpy.adapters.native import json_codec
 from pwshpy.adapters.native.record_json import record_json_bytes
 from pwshpy.domain.records import (
     CimInstance,
@@ -40,9 +40,9 @@ _FFFD = chr(0xFFFD)
 
 @pytest.mark.os_agnostic
 def test_to_dict_of_a_bag_with_a_surrogate_key_serialises() -> None:
-    """The reviewer's case: orjson.dumps(to_dict()) raised JSONEncodeError over the key."""
+    """The reviewer's case: serialising to_dict() raised over the key."""
     record = CimInstance(class_name="c", properties={"k" + _BAD: 1})
-    assert json.loads(orjson.dumps(record.to_dict())) == {"class_name": "c", "properties": {"k" + _FFFD: 1}}
+    assert json.loads(json_codec.dumps(record.to_dict())) == {"class_name": "c", "properties": {"k" + _FFFD: 1}}
 
 
 @pytest.mark.os_agnostic
@@ -58,7 +58,7 @@ def test_to_dict_repairs_one_fffd_per_byte_at_any_depth() -> None:
         {"k" + _FFFD + _FFFD: {"n" + _FFFD: 1}},
         {"type_name": "T", "properties": {"p" + _FFFD: {"q" + _FFFD: 2}}},
     ]
-    orjson.dumps(record.to_dict())
+    json_codec.dumps(record.to_dict())
 
 
 @pytest.mark.os_agnostic
@@ -160,7 +160,7 @@ def test_a_surrogate_key_is_found_through_every_annotation_shape(record: PSRecor
     Checked on the named field's own JSON: the key is there as ``"k<U+FFFD>":1``, one U+FFFD for the
     one bad byte (pydantic alone writes three, or raises for a nested key).
     """
-    repaired_field = orjson.dumps(record.to_dict()[field]).decode()
+    repaired_field = json_codec.dumps(record.to_dict()[field]).decode()
     assert '"k' + _FFFD + '":1' in repaired_field
     assert to_dict_keeping_surrogate_keys(record)[field] != record.to_dict()[field]
 

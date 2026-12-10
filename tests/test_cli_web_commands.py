@@ -29,6 +29,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         else:
             self._respond(200, b"hello", "text/plain")
 
+    def do_POST(self) -> None:
+        # The request body as one JSON string, so a test sees the exact text sent.
+        length = int(self.headers.get("Content-Length", "0"))
+        self._respond(200, json.dumps(self.rfile.read(length).decode("utf-8")).encode(), "application/json")
+
     def _respond(self, status: int, body: bytes, content_type: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -71,6 +76,30 @@ def test_invoke_rest_method_prints_json(
     result = cli_runner.invoke(cli, ["invoke_rest_method", f"{base_url}/json"], obj=production_factory)
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout.strip()) == {"ok": True}
+
+
+@pytest.mark.os_agnostic
+def test_invoke_rest_method_body_json_is_read_and_sent_as_orjson_did(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices], base_url: str
+) -> None:
+    """--body-json: an integer beyond 64 bits reads as a float, a small float keeps orjson's spelling."""
+    args = ["invoke_rest_method", base_url, "-X", "POST", "--body-json", "[1e-05, 18446744073709551616]"]
+    result = cli_runner.invoke(cli, args, obj=production_factory)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout.strip()) == "[0.00001,1.8446744073709552e+19]"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("body", ["NaN", "[1e400]"])
+def test_invoke_rest_method_refuses_a_body_json_that_is_no_finite_json(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices], base_url: str, body: str
+) -> None:
+    """Refused before anything is sent; stdlib json alone would read NaN and inf."""
+    result = cli_runner.invoke(
+        cli, ["invoke_rest_method", base_url, "-X", "POST", "--body-json", body], obj=production_factory
+    )
+    assert result.exit_code != 0
+    assert result.stdout == ""
 
 
 @pytest.mark.os_agnostic

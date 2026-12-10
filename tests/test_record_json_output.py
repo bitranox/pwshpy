@@ -2,7 +2,7 @@
 
 A POSIX environment variable, file name, process name or account name holding a byte that is not
 valid UTF-8 reaches Python as a lone surrogate (``os`` decodes with ``surrogateescape``), which
-``orjson`` refuses. ``--json`` / ``--jsonl`` and ``ps.write_records`` write each such code point as
+the JSON codec refuses. ``--json`` / ``--jsonl`` and ``ps.write_records`` write each such code point as
 U+FFFD instead, keep streaming, and warn once per record naming the record type, its 1-based position
 and the field paths - never the value itself.
 """

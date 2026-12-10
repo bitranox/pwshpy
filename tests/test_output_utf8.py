@@ -11,14 +11,16 @@ Non-ASCII values are built with chr() so the source stays ASCII.
 from __future__ import annotations
 
 import io
+import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 
-import orjson
 import pytest
 
 from pwshpy.adapters.cli.output import RecordFormat, emit, emit_json
+from pwshpy.adapters.native import json_codec
 from pwshpy.domain.records import EnvVar
 
 #: Representable in cp1252 (so the old code produced mojibake rather than an error).
@@ -42,7 +44,7 @@ def test_jsonl_is_utf8_on_a_cp1252_stdout(monkeypatch: pytest.MonkeyPatch, value
     emit([EnvVar(name="A", value=value), EnvVar(name="B", value="plain")], RecordFormat.JSONL)
     sys.stdout.flush()
     lines = sink.getvalue().decode("utf-8").splitlines()
-    assert [orjson.loads(line)["value"] for line in lines] == [value, "plain"]
+    assert [json.loads(line)["value"] for line in lines] == [value, "plain"]
 
 
 @pytest.mark.os_agnostic
@@ -52,7 +54,7 @@ def test_json_array_is_utf8_on_a_cp1252_stdout(monkeypatch: pytest.MonkeyPatch, 
     sink = _cp1252_stdout(monkeypatch)
     emit([EnvVar(name="A", value=value), EnvVar(name="B", value="plain")], RecordFormat.JSON)
     sys.stdout.flush()
-    parsed = orjson.loads(sink.getvalue().decode("utf-8"))
+    parsed = json.loads(sink.getvalue().decode("utf-8"))
     assert [row["value"] for row in parsed] == [value, "plain"]
 
 
@@ -62,7 +64,16 @@ def test_emit_json_is_utf8_on_a_cp1252_stdout(monkeypatch: pytest.MonkeyPatch) -
     sink = _cp1252_stdout(monkeypatch)
     emit_json({"name": _GERMAN, "other": _BEYOND_CP1252})
     sys.stdout.flush()
-    assert orjson.loads(sink.getvalue().decode("utf-8")) == {"name": _GERMAN, "other": _BEYOND_CP1252}
+    assert json.loads(sink.getvalue().decode("utf-8")) == {"name": _GERMAN, "other": _BEYOND_CP1252}
+
+
+@pytest.mark.os_agnostic
+def test_emit_json_indented_writes_a_datetime_natively(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``config --format json``: two-space indent, a TOML datetime in RFC 3339 form (``default=str`` writes a space)."""
+    sink = _cp1252_stdout(monkeypatch)
+    emit_json({"when": datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc), "n": [1e-05]}, indent=True)
+    sys.stdout.flush()
+    assert sink.getvalue() == b'{\n  "when": "2024-01-02T03:04:05+00:00",\n  "n": [\n    0.00001\n  ]\n}\n'
 
 
 @pytest.mark.os_agnostic
@@ -83,17 +94,18 @@ def test_text_written_earlier_stays_ahead_of_the_json(monkeypatch: pytest.Monkey
     sys.stdout.flush()
     first, second = sink.getvalue().decode("utf-8").splitlines()
     assert first == "before"
-    assert orjson.loads(second)["value"] == _GERMAN
+    assert json.loads(second)["value"] == _GERMAN
 
 
 @pytest.mark.os_agnostic
 def test_ascii_jsonl_bytes_are_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An ASCII-only record is written byte for byte as orjson renders it, LF-terminated."""
+    """An ASCII-only record is written byte for byte as the codec renders it, LF-terminated."""
     sink = _cp1252_stdout(monkeypatch)
     record = EnvVar(name="PATH", value="/usr/bin")
     emit([record], RecordFormat.JSONL)
     sys.stdout.flush()
-    assert sink.getvalue() == orjson.dumps(record.to_dict()) + b"\n"
+    assert sink.getvalue() == b'{"name":"PATH","value":"/usr/bin"}\n'
+    assert sink.getvalue() == json_codec.dumps(record.to_dict()) + b"\n"
 
 
 @pytest.mark.os_agnostic
@@ -111,5 +123,5 @@ def test_cli_pipe_is_utf8_under_a_cp1252_io_encoding(flag: str) -> None:
     )
     assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
     text = completed.stdout.decode("utf-8")
-    rows = [orjson.loads(line) for line in text.splitlines()] if flag == "--jsonl" else orjson.loads(text)
+    rows = [json.loads(line) for line in text.splitlines()] if flag == "--jsonl" else json.loads(text)
     assert {row["name"]: row["value"] for row in rows}["PWSHPY_X8_PROBE"] == _GERMAN

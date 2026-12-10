@@ -10,6 +10,7 @@ Non-ASCII values are built with chr() so the source stays ASCII.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -18,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 import click
-import orjson
 import pytest
 from click.testing import CliRunner
 from fake_services import services_with_ps
@@ -101,12 +101,12 @@ def _invoke(fake: _FakePs, args: list[str]) -> Any:
 
 def _from_json_array(out: str) -> Any:
     """The one record a ``--json`` run printed."""
-    return orjson.loads(out)[0]
+    return json.loads(out)[0]
 
 
 def _from_jsonl(out: str) -> Any:
     """The one record a ``--jsonl`` run printed."""
-    return orjson.loads(out.splitlines()[0])
+    return json.loads(out.splitlines()[0])
 
 
 # --- get_known_folder ----------------------------------------------------------------------------
@@ -201,7 +201,7 @@ def test_get_known_folder_json_prints_the_path_as_a_json_string() -> None:
     folder = Path("/home/me/Desktop")
     result = _invoke(_FakePs(folder=folder), ["get_known_folder", "desktop", "--json"])
     assert result.exit_code == 0, result.output
-    assert orjson.loads(result.stdout) == str(folder)
+    assert json.loads(result.stdout) == str(folder)
 
 
 @pytest.mark.os_agnostic
@@ -423,7 +423,7 @@ def test_piped_new_and_get_shortcut_with_beyond_cp1252_text_are_utf8(tmp_path: P
     assert created.returncode == 0, created.stderr.decode("utf-8", errors="replace")
     read = _run_pwshpy("get_shortcut", str(lnk), "--json", env=env)
     assert read.returncode == 0, read.stderr.decode("utf-8", errors="replace")
-    record = orjson.loads(read.stdout)[0]
+    record = json.loads(read.stdout)[0]
     assert (record["path"], record["description"], record["arguments"]) == (str(lnk), _BEYOND_CP1252, '"a b"')
     assert record["target"].casefold() == target.casefold()
     # The status line names what Windows stored, so it is compared with the read-back record.

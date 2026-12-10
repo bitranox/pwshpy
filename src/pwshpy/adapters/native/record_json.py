@@ -1,13 +1,14 @@
 """JSON bytes for CLI and file output - the one serialiser behind every ``--json`` / ``--jsonl``.
 
-A record is dumped with ``orjson.dumps(record.to_dict())`` (``--json`` / ``--jsonl`` and
-``write_records``), a plain value with ``orjson.dumps(value, default=str)`` (``emit_json``:
+A record is dumped with ``json_codec.dumps(record.to_dict())`` (``--json`` / ``--jsonl`` and
+``write_records``), a plain value with ``json_codec.dumps(value, default=str)`` (``emit_json``:
 ``get_known_folder --json``, ``run``, ``cmdlet`` and its wrappers, ``invoke_rest_method``,
 ``config --format json``). The human table applies the same repair through
 :func:`repair_surrogates`. Text
 holding a byte that is not valid UTF-8 (a POSIX environment variable, file name, process or account
 name) reaches Python as a lone
-surrogate, because ``os`` decodes with ``surrogateescape``, and orjson refuses a lone surrogate. Only
+surrogate, because ``os`` decodes with ``surrogateescape``, and the codec refuses a lone surrogate.
+Only
 then is the value walked again: each code point in U+D800-U+DFFF is written as U+FFFD, one per
 undecodable byte (for a single undecodable byte this is what pwsh 7 shows), and the paths that held
 one are returned, so the caller can warn instead of aborting the stream. The output stays valid
@@ -36,15 +37,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, cast
 
-import orjson
-
 from ...domain.records import PSRecord, to_dict_keeping_surrogate_keys
 from ...domain.surrogates import has_surrogate, repaired_key_names, replace_surrogates
+from . import json_codec
 
 #: What every warning says after naming the place.
 _WARNING_TAIL = "not valid UTF-8; each undecodable byte written as U+FFFD"
 
-#: orjson's ``default`` hook: called for a value orjson cannot write natively.
+#: The codec's ``default`` hook: called for a value it cannot write natively.
 Default = Callable[[object], object]
 
 
@@ -63,15 +63,15 @@ class JsonBytes(NamedTuple):
 def json_bytes(value: object, *, default: Default | None = None, indent: bool = False) -> JsonBytes:
     """Dump ``value`` as JSON bytes, writing each lone surrogate as U+FFFD.
 
-    The fast path is ``orjson.dumps(value, default=default)`` unchanged. Only when orjson refuses
+    The fast path is ``json_codec.dumps(value, default=default)`` unchanged. Only when it refuses
     the value and it holds a lone surrogate (in a string, a mapping key, or the text ``default``
     turns a leaf into, at any depth) is it repaired and dumped again.
 
     Args:
         value: The value to serialise (dicts, lists, tuples, strings, numbers, and anything
-            orjson or ``default`` can write).
-        default: orjson's ``default`` hook (``str`` for ``emit_json``).
-        indent: Indent by two spaces (``orjson.OPT_INDENT_2``, what ``config --format json``
+            the codec or ``default`` can write).
+        default: The codec's ``default`` hook (``str`` for ``emit_json``).
+        indent: Indent by two spaces (what ``config --format json``
             prints); compact otherwise.
 
     Returns:
@@ -80,24 +80,23 @@ def json_bytes(value: object, *, default: Default | None = None, indent: bool = 
         when nothing was.
 
     Raises:
-        orjson.JSONEncodeError: For anything but a lone surrogate (an integer outside orjson's
-            64-bit range), exactly as ``orjson.dumps`` raises it.
+        JsonEncodeError: For anything but a lone surrogate (an integer outside the 64-bit range), a
+            ``TypeError`` exactly as ``json_codec.dumps`` raises it.
 
     Example:
         >>> result = json_bytes({"p": "a" + chr(0xDCFF)}, default=str)
         >>> result.data == b'{"p":"a' + chr(0xFFFD).encode() + b'"}', result.replaced
         (True, ('p',))
     """
-    option = orjson.OPT_INDENT_2 if indent else 0
     try:
-        return JsonBytes(orjson.dumps(value, default=default, option=option), ())
-    except orjson.JSONEncodeError:
+        return JsonBytes(json_codec.dumps(value, default=default, indent=indent), ())
+    except json_codec.JsonEncodeError:
         repairer = _Repairer(default)
         repaired = repairer.value(value, "")
         if not repairer.paths:
             raise
     # dict.fromkeys: a key and its value can both be replaced and would name one path twice.
-    return JsonBytes(orjson.dumps(repaired, default=default, option=option), tuple(dict.fromkeys(repairer.paths)))
+    return JsonBytes(json_codec.dumps(repaired, default=default, indent=indent), tuple(dict.fromkeys(repairer.paths)))
 
 
 class Repaired(NamedTuple):
@@ -142,11 +141,11 @@ def repair_surrogates(value: object) -> Repaired:
 
 
 def record_json_bytes(record: PSRecord) -> JsonBytes:
-    """Dump ``record`` as JSON bytes (``orjson.dumps(record.to_dict())``), writing each lone surrogate as U+FFFD.
+    """Dump ``record`` as JSON bytes (``json_codec.dumps(record.to_dict())``), writing each lone surrogate as U+FFFD.
 
     The record is dumped with its surrogate mapping keys kept
     (:func:`~pwshpy.domain.records.to_dict_keeping_surrogate_keys`), so a repaired key is named in
-    the returned paths like a repaired value; the bytes equal ``orjson.dumps(record.to_dict())``
+    the returned paths like a repaired value; the bytes equal ``json_codec.dumps(record.to_dict())``
     whenever that has nothing to repair in a value.
 
     Args:
@@ -156,7 +155,7 @@ def record_json_bytes(record: PSRecord) -> JsonBytes:
         As :func:`json_bytes`: the bytes and the replaced field paths (``value``).
 
     Raises:
-        orjson.JSONEncodeError: For anything but a lone surrogate, as ``orjson.dumps`` raises it.
+        JsonEncodeError: For anything but a lone surrogate, as ``json_codec.dumps`` raises it.
 
     Example:
         >>> from pwshpy.domain.records import EnvVar
@@ -264,9 +263,9 @@ class _Repairer:
         return repaired
 
     def _leaf(self, leaf: object, path: str) -> object:
-        # A leaf orjson writes natively stays as it is. One it hands to ``default`` (a Path for
+        # A leaf the codec writes natively stays as it is. One it hands to ``default`` (a Path for
         # emit_json) is converted here only when the converted text holds a surrogate, so an
-        # integer orjson cannot write is never turned into a string and still raises.
+        # integer the codec cannot write is never turned into a string and still raises.
         if self._default is None or leaf is None or isinstance(leaf, (bool, int, float)):
             return leaf
         converted = self._default(leaf)

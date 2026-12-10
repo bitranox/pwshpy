@@ -400,7 +400,7 @@ download straight to disk in fixed-size chunks (memory-bounded - never buffers t
 always raising on such a status; it removes `dest` only when it had opened that file itself (a
 transfer that breaks off or ends before its `Content-Length`), so a refused connect or an HTTP
 error leaves an existing file untouched. A connect or read that stalls past `timeout` raises
-`OperationTimeoutError` (CLI exit 110). Built on stdlib `urllib` + `orjson` (no extra dependency);
+`OperationTimeoutError` (CLI exit 110). Built on stdlib `urllib` and `json` (no extra dependency);
 the URL scheme is restricted to http/https, for a redirect too: one to another scheme raises before
 anything connects to it.
 

@@ -6,7 +6,9 @@ touched - deterministic on every OS.
 
 from __future__ import annotations
 
+import datetime as dt
 import http.server
+import json
 import socketserver
 import threading
 from collections.abc import Iterator
@@ -28,12 +30,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._respond(200, b'{"ok": true, "path": "/json"}', "application/json")
         elif self.path == "/notfound":
             self._respond(404, b"missing", "text/plain")
+        elif self.path == "/bigint":
+            self._respond(200, b"[18446744073709551615, 18446744073709551616]", "application/json")
+        elif self.path == "/nan":
+            self._respond(200, b"[1, NaN]", "application/json")
         else:
             self._respond(200, b"hello", "text/plain")
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
-        self._respond(200, self.rfile.read(length), "application/json")  # echo the body back
+        body = self.rfile.read(length)
+        if self.path == "/raw":  # the request body as one JSON string, so a test sees the exact text sent
+            body = json.dumps(body.decode("utf-8")).encode()
+        self._respond(200, body, "application/json")  # echo the body back
 
     def _respond(self, status: int, body: bytes, content_type: str) -> None:
         self.send_response(status)
@@ -82,6 +91,35 @@ def test_invoke_rest_method_parses_json(base_url: str) -> None:
 def test_invoke_rest_method_posts_json_body(base_url: str) -> None:
     """A json_body is serialized, sent, and (here) echoed back parsed."""
     assert invoke_rest_method(f"{base_url}/", method="POST", json_body={"a": 1, "b": [2, 3]}) == {"a": 1, "b": [2, 3]}
+
+
+@pytest.mark.os_agnostic
+def test_invoke_rest_method_sends_json_body_as_compact_utf8_json(base_url: str) -> None:
+    """The exact request text: compact, UTF-8, orjson's float spelling, a datetime natively."""
+    body = {"t": "caf" + chr(0xE9), "f": [1e-05, float("nan")], "d": dt.datetime(2024, 1, 2, tzinfo=dt.timezone.utc)}
+    sent = invoke_rest_method(f"{base_url}/raw", method="POST", json_body=body)
+    assert sent == '{"t":"caf' + chr(0xE9) + '","f":[0.00001,null],"d":"2024-01-02T00:00:00+00:00"}'
+
+
+@pytest.mark.os_agnostic
+def test_invoke_rest_method_refuses_a_json_body_integer_beyond_64_bits(base_url: str) -> None:
+    """Refused before anything is sent, as a TypeError."""
+    with pytest.raises(TypeError, match="Integer exceeds 64-bit range"):
+        invoke_rest_method(f"{base_url}/raw", method="POST", json_body={"v": 2**64})
+
+
+@pytest.mark.os_agnostic
+def test_invoke_rest_method_reads_an_integer_beyond_64_bits_as_a_float(base_url: str) -> None:
+    result = invoke_rest_method(f"{base_url}/bigint")
+    assert result == [18446744073709551615, 1.8446744073709552e19]
+    assert [type(item) for item in result] == [int, float]
+
+
+@pytest.mark.os_agnostic
+def test_invoke_rest_method_refuses_a_nan_in_the_response(base_url: str) -> None:
+    """``NaN`` is no JSON value: the body is not JSON, as for any other invalid body."""
+    with pytest.raises(NativeCallError, match="is not JSON"):
+        invoke_rest_method(f"{base_url}/nan")
 
 
 @pytest.mark.os_agnostic

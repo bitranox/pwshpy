@@ -2234,8 +2234,8 @@ class Ps:
             The :class:`~pathlib.Path` written.
 
         Raises:
-            orjson.JSONEncodeError: A record holds a value orjson cannot write (an integer
-                outside the 64-bit range); the records before it are written.
+            TypeError: A record holds a value JSON output cannot carry (an integer outside the
+                64-bit range); the records before it are written.
             NativeCallError: The file cannot be opened or written (a
                 :class:`NativeAccessDeniedError` when access is denied); a pwshpy error the
                 ``records`` source raises passes through unchanged.
@@ -2557,8 +2557,8 @@ class Ps:
                 request failed below HTTP, the server answered with a status urllib does not
                 follow and ``skip_http_error_check`` is False, or a non-blank response body is not
                 JSON.
-            TypeError: ``json_body`` holds a value orjson cannot serialize
-                (``orjson.JSONEncodeError``).
+            TypeError: ``json_body`` holds a value JSON cannot carry: an integer outside the
+                64-bit range, a key that is not a ``str``, or a type with no JSON form.
 
         Example:
             >>> callable(build_ps().invoke_rest_method)

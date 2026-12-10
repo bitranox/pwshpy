@@ -4,7 +4,7 @@
 ``json_bytes`` is the same rule for a plain value (``emit_json``: ``get_known_folder --json``, ``run``).
 A POSIX environment variable, file name, process name or account name holding a byte that is not
 valid UTF-8 reaches Python as a lone surrogate (``os`` decodes with ``surrogateescape``), which
-``orjson`` refuses; the helper writes each such code point as U+FFFD and names the field.
+the JSON codec refuses; the helper writes each such code point as U+FFFD and names the field.
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Any
 
-import orjson
 import pytest
 
+from pwshpy.adapters.native import json_codec
 from pwshpy.adapters.native.record_json import (
     JsonBytes,
     describe_output_replacements,
@@ -27,6 +27,7 @@ from pwshpy.adapters.native.record_json import (
 from pwshpy.domain.enums import ProcessStatus
 from pwshpy.domain.records import (
     CimInstance,
+    DiskUsage,
     EnvVar,
     PSInvocationResult,
     PSObjectRecord,
@@ -45,9 +46,20 @@ _FFFD = chr(0xFFFD)
 
 @pytest.mark.os_agnostic
 def test_a_clean_record_is_dumped_as_before_with_no_replaced_fields() -> None:
-    """The fast path: the same bytes as orjson.dumps(to_dict()) and nothing replaced."""
+    """The fast path: the same bytes as json_codec.dumps(to_dict()) and nothing replaced."""
     record = EnvVar(name="A", value="caf" + chr(0xE9))
-    assert record_json_bytes(record) == JsonBytes(orjson.dumps(record.to_dict()), ())
+    assert record_json_bytes(record) == JsonBytes(b'{"name":"A","value":"caf\xc3\xa9"}', ())
+    assert record_json_bytes(record).data == json_codec.dumps(record.to_dict())
+
+
+@pytest.mark.os_agnostic
+def test_a_record_float_is_written_as_orjson_wrote_it() -> None:
+    """NaN survives ``model_dump(mode="json")`` in a float field and is written as null; a small
+    float keeps orjson's spelling (stdlib json would write ``NaN`` and ``1e-05``)."""
+    nan_disk = DiskUsage(device="d", mountpoint="/", fstype="x", total=1, used=0, free=1, percent=float("nan"))
+    small_disk = DiskUsage(device="d", mountpoint="/", fstype="x", total=1, used=0, free=1, percent=1e-05)
+    assert record_json_bytes(nan_disk).data.endswith(b'"percent":null}')
+    assert record_json_bytes(small_disk).data.endswith(b'"percent":0.00001}')
 
 
 @pytest.mark.os_agnostic
@@ -211,16 +223,16 @@ def test_several_fields_are_all_named_in_order() -> None:
 
 
 @pytest.mark.os_agnostic
-def test_an_integer_outside_orjson_range_still_raises() -> None:
+def test_an_integer_outside_the_64_bit_range_still_raises() -> None:
     """Only surrogates are repaired: any other encode error is raised exactly as before."""
-    with pytest.raises(orjson.JSONEncodeError, match="Integer exceeds 64-bit range"):
+    with pytest.raises(json_codec.JsonEncodeError, match="Integer exceeds 64-bit range"):
         record_json_bytes(CimInstance(class_name="c", properties={"v": 2**64}))
 
 
 @pytest.mark.os_agnostic
-def test_an_integer_outside_orjson_range_beside_a_surrogate_still_raises() -> None:
-    """Repairing the surrogate does not hide an integer orjson cannot write."""
-    with pytest.raises(orjson.JSONEncodeError, match="Integer exceeds 64-bit range"):
+def test_an_integer_outside_the_64_bit_range_beside_a_surrogate_still_raises() -> None:
+    """Repairing the surrogate does not hide an integer the codec cannot write."""
+    with pytest.raises(json_codec.JsonEncodeError, match="Integer exceeds 64-bit range"):
         record_json_bytes(CimInstance(class_name="c", properties={"s": _BAD, "v": 2**64}))
 
 
@@ -241,9 +253,9 @@ def test_describe_replacements_names_type_position_and_fields_never_the_value() 
 
 @pytest.mark.os_agnostic
 def test_a_clean_value_is_dumped_as_before() -> None:
-    """The fast path for a plain value is orjson.dumps(value, default=str)."""
+    """The fast path for a plain value is json_codec.dumps(value, default=str)."""
     value = {"p": PurePosixPath("/opt/data"), "n": 1}
-    assert json_bytes(value, default=str) == JsonBytes(orjson.dumps(value, default=str), ())
+    assert json_bytes(value, default=str) == JsonBytes(b'{"p":"/opt/data","n":1}', ())
 
 
 @pytest.mark.os_agnostic
@@ -256,7 +268,7 @@ def test_a_bare_string_is_repaired_with_an_empty_path() -> None:
 
 @pytest.mark.os_agnostic
 def test_a_value_converted_by_default_is_repaired_at_its_path() -> None:
-    """A leaf orjson hands to ``default`` (a path) is repaired when its text holds a surrogate."""
+    """A leaf the codec hands to ``default`` (a path) is repaired when its text holds a surrogate."""
     result = json_bytes({"o": [{"p": PurePosixPath("/opt/x" + _BAD), "q": PurePosixPath("/opt/ok")}]}, default=str)
     assert json.loads(result.data) == {"o": [{"p": "/opt/x" + _FFFD, "q": "/opt/ok"}]}
     assert result.replaced == ("o.0.p",)
@@ -264,8 +276,8 @@ def test_a_value_converted_by_default_is_repaired_at_its_path() -> None:
 
 @pytest.mark.os_agnostic
 def test_a_plain_value_with_an_oversized_integer_still_raises() -> None:
-    """``default=str`` does not turn an integer orjson cannot write into a string."""
-    with pytest.raises(orjson.JSONEncodeError, match="Integer exceeds 64-bit range"):
+    """``default=str`` does not turn an integer the codec cannot write into a string."""
+    with pytest.raises(json_codec.JsonEncodeError, match="Integer exceeds 64-bit range"):
         json_bytes({"s": _BAD, "v": 2**64}, default=str)
 
 

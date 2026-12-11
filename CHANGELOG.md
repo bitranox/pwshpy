@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-11
+
 ### Changed
 
 - pwshpy no longer depends on `orjson`: every JSON byte it writes (`--json`, `--jsonl`,
@@ -20,6 +22,7 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   (a `ValueError`, as before). A tuple now counts as a nesting level toward the 254-level limit.
   orjson still reaches an install on Python 3.13 and older through `lib_layered_config` and
   `lib_log_rich`.
+- Raised the minimum versions of `lib_layered_config` to 9.0.4 and, on Windows, `lib_registry` to 3.4.1.
 
 ### Fixed
 

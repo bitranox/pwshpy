@@ -65,9 +65,11 @@ def test_a_child_that_dies_without_a_result_becomes_native_call_error() -> None:
     """A crash is not a timeout: it is reported at once, with the exit code, and leaves no child."""
     before = set(multiprocessing.active_children())
     started = time.monotonic()
+    # The bound sits at half the timeout: a crash noticed only at the timeout takes >= 120 s, while
+    # spawning the child on a loaded Windows host (parallel workers, source on a share) took 23 s.
     with pytest.raises(NativeCallError, match="exit code 3") as caught:
-        run_bounded(die, (3,), timeout=30)
-    assert time.monotonic() - started < 20  # reported when the child dies, not after the 30 s timeout
+        run_bounded(die, (3,), timeout=120)
+    assert time.monotonic() - started < 60  # reported when the child dies, not after the timeout
     assert not isinstance(caught.value, OperationTimeoutError)
     assert set(multiprocessing.active_children()) - before == set()
 

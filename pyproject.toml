@@ -116,7 +116,7 @@ dev = [
   # Registry subsystem: lib_registry (+ its fake_winreg backend) on every dev OS
   # so the hermetic registry tests run in CI on Linux/macOS/Windows alike.
   "lib_registry>=3.4.1",
-  "fake_winreg>=1.11.0",
+  "fake-winreg>=1.12.0",
   "types-defusedxml>=0.7.0.20260504",
   # Transitive CVE pins
   "click>=8.5.1",                # CVE-2026-7246

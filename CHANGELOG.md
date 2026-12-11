@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-11
+
 ### Changed
 
 - pwshpy depends on `orjson` again and the stdlib JSON codec 1.15.0 added is gone: JSON is written

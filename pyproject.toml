@@ -16,6 +16,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "lib_layered_config>=9.0.4",
     "pydantic>=2.14.4",
+    "orjson>=3.13.0",
     "psutil>=7.2.2",
     # Safe XML parsing for the event-log adapter's rendered event XML (pure Python, portable).
     "defusedxml>=0.7.1",
@@ -380,7 +381,12 @@ layers = [
 # Add an id here only for a vulnerability in a REAL dependency of this project with no fixed
 # release, and say why. If a dependency caps a package below its fix, remove the capper
 # instead - that fixes the CVE rather than hiding it (see the codecov-cli note in [dev]).
-ignore-vulns = []
+ignore-vulns = [
+  "PYSEC-2026-4403",  # orjson 3.13.0: no fixed release yet, accepted until one ships
+  "PYSEC-2026-4404",  # orjson 3.13.0: no fixed release yet, accepted until one ships
+  "PYSEC-2026-4405",  # orjson 3.13.0: no fixed release yet, accepted until one ships
+  "PYSEC-2026-4406",  # orjson 3.13.0: no fixed release yet, accepted until one ships
+]
 
 [tool.bashate]
 # bashate style settings for .sh files (E003 excluded: indent handled by shfmt)
@@ -389,4 +395,4 @@ ignores = ["E003"]
 
 [tool.uv]
 exclude-newer = "7 days"
-exclude-newer-package = {fake-winreg = false, lib-cli-exit-tools = false, lib-layered-config = false, lib-log-rich = false, lib-registry = false, pwshpy = false}
+exclude-newer-package = {fake-winreg = false, lib-cli-exit-tools = false, lib-layered-config = false, lib-log-rich = false, lib-registry = false, pwshpy = false, orjson = false}

@@ -6,6 +6,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- pwshpy depends on `orjson` again and the stdlib JSON codec 1.15.0 added is gone: JSON is written
+  and read by orjson as in 1.14.0, and a refused write raises `orjson.JSONEncodeError` again. The
+  orjson 3.13.0 advisories (PYSEC-2026-4403 to 4406) are listed in `[tool.pip-audit] ignore-vulns`
+  until a fixed orjson ships, and `orjson` is exempt from the dependency cooldown so the fix is
+  picked up at once.
+
 ## [1.15.0] - 2026-12-11
 
 ### Changed

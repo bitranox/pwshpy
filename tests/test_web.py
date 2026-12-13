@@ -26,6 +26,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/json":
             self._respond(200, b'{"ok": true, "path": "/json"}', "application/json")
+        elif self.path.startswith("/literal/"):
+            self._respond(200, self.path.removeprefix("/literal/").encode(), "application/json")
         elif self.path == "/notfound":
             self._respond(404, b"missing", "text/plain")
         else:
@@ -82,6 +84,25 @@ def test_invoke_rest_method_parses_json(base_url: str) -> None:
 def test_invoke_rest_method_posts_json_body(base_url: str) -> None:
     """A json_body is serialized, sent, and (here) echoed back parsed."""
     assert invoke_rest_method(f"{base_url}/", method="POST", json_body={"a": 1, "b": [2, 3]}) == {"a": 1, "b": [2, 3]}
+
+
+class _Opaque:
+    """A value no JSON encoder can write."""
+
+
+@pytest.mark.os_agnostic
+def test_invoke_rest_method_refuses_an_unwritable_body_as_a_type_error(base_url: str) -> None:
+    """A body the encoder cannot write raises TypeError before any request is sent."""
+    with pytest.raises(TypeError):
+        invoke_rest_method(f"{base_url}/", method="POST", json_body={"v": _Opaque()})
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "[-Infinity]"])
+def test_invoke_rest_method_treats_a_non_finite_literal_as_not_json(base_url: str, literal: str) -> None:
+    """NaN and Infinity are not JSON: such a body is refused like any other non-JSON body."""
+    with pytest.raises(NativeCallError, match="is not JSON"):
+        invoke_rest_method(f"{base_url}/literal/{literal}")
 
 
 @pytest.mark.os_agnostic

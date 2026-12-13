@@ -12,7 +12,7 @@ Contents:
 
 from __future__ import annotations
 
-import orjson
+import pydantic_core
 import rich_click as click
 
 from ..constants import CLICK_CONTEXT_SETTINGS
@@ -119,7 +119,9 @@ def cli_invoke_rest_method(
 ) -> None:
     """Perform an HTTP request and print the parsed JSON response (like Invoke-RestMethod)."""
     ps = get_cli_context(ctx).services.ps
-    parsed_body = orjson.loads(body_json) if body_json is not None else None
+    # Encoded first: an argv byte that is not UTF-8 (a lone surrogate) then fails as a ValueError,
+    # like any other body that is not JSON, instead of pydantic-core's TypeError.
+    parsed_body = None if body_json is None else pydantic_core.from_json(body_json.encode("utf-8"), allow_inf_nan=False)
     result = ps.invoke_rest_method(
         url,
         method=method,

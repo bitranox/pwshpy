@@ -1,13 +1,13 @@
 """JSON bytes for CLI and file output - the one serialiser behind every ``--json`` / ``--jsonl``.
 
-A record is dumped with ``orjson.dumps(record.to_dict())`` (``--json`` / ``--jsonl`` and
-``write_records``), a plain value with ``orjson.dumps(value, default=str)`` (``emit_json``:
+A record is dumped with ``pydantic_core.to_json(record.to_dict())`` (``--json`` / ``--jsonl`` and
+``write_records``), a plain value with ``fallback=str`` (``emit_json``:
 ``get_known_folder --json``, ``run``, ``cmdlet`` and its wrappers, ``invoke_rest_method``,
 ``config --format json``). The human table applies the same repair through
 :func:`repair_surrogates`. Text
 holding a byte that is not valid UTF-8 (a POSIX environment variable, file name, process or account
 name) reaches Python as a lone
-surrogate, because ``os`` decodes with ``surrogateescape``, and orjson refuses a lone surrogate. Only
+surrogate, because ``os`` decodes with ``surrogateescape``, and pydantic-core refuses a lone surrogate. Only
 then is the value walked again: each code point in U+D800-U+DFFF is written as U+FFFD, one per
 undecodable byte (for a single undecodable byte this is what pwsh 7 shows), and the paths that held
 one are returned, so the caller can warn instead of aborting the stream. The output stays valid
@@ -22,7 +22,10 @@ Lives in ``adapters`` because every caller does (``adapters.cli.output``, ``adap
 ``adapters.native.fileio``) and the domain stays free of serialisation; ``native`` because the
 library-side serialiser ``fileio`` is here and the CLI already imports sibling adapters.
 
+pydantic-core writes NaN and infinity as ``null`` here and an integer of any size exactly.
+
 Contents:
+    * :class:`JsonEncodeError` - a value the encoder cannot write.
     * :class:`JsonBytes` - the JSON bytes plus the replaced paths.
     * :func:`json_bytes` - dump a plain value, repairing lone surrogates.
     * :func:`record_json_bytes` - dump one record, repairing lone surrogates.
@@ -36,7 +39,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, cast
 
-import orjson
+import pydantic_core
 
 from ...domain.records import PSRecord, to_dict_keeping_surrogate_keys
 from ...domain.surrogates import has_surrogate, repaired_key_names, replace_surrogates
@@ -44,8 +47,16 @@ from ...domain.surrogates import has_surrogate, repaired_key_names, replace_surr
 #: What every warning says after naming the place.
 _WARNING_TAIL = "not valid UTF-8; each undecodable byte written as U+FFFD"
 
-#: orjson's ``default`` hook: called for a value orjson cannot write natively.
+#: The encoder's ``fallback`` hook: called for a value pydantic-core cannot write natively.
 Default = Callable[[object], object]
+
+
+class JsonEncodeError(TypeError):
+    """A value the JSON encoder cannot write: an object neither it nor the ``default`` hook handles.
+
+    A ``TypeError``, as the error of the encoder this module used before was, so a caller catching
+    ``TypeError`` still catches it.
+    """
 
 
 class JsonBytes(NamedTuple):
@@ -63,15 +74,15 @@ class JsonBytes(NamedTuple):
 def json_bytes(value: object, *, default: Default | None = None, indent: bool = False) -> JsonBytes:
     """Dump ``value`` as JSON bytes, writing each lone surrogate as U+FFFD.
 
-    The fast path is ``orjson.dumps(value, default=default)`` unchanged. Only when orjson refuses
+    The fast path is ``pydantic_core.to_json(value, fallback=default)`` unchanged. Only when it refuses
     the value and it holds a lone surrogate (in a string, a mapping key, or the text ``default``
     turns a leaf into, at any depth) is it repaired and dumped again.
 
     Args:
         value: The value to serialise (dicts, lists, tuples, strings, numbers, and anything
-            orjson or ``default`` can write).
-        default: orjson's ``default`` hook (``str`` for ``emit_json``).
-        indent: Indent by two spaces (``orjson.OPT_INDENT_2``, what ``config --format json``
+            pydantic-core or ``default`` can write).
+        default: The encoder's ``fallback`` hook (``str`` for ``emit_json``).
+        indent: Indent by two spaces (what ``config --format json``
             prints); compact otherwise.
 
     Returns:
@@ -80,24 +91,30 @@ def json_bytes(value: object, *, default: Default | None = None, indent: bool = 
         when nothing was.
 
     Raises:
-        orjson.JSONEncodeError: For anything but a lone surrogate (an integer outside orjson's
-            64-bit range), exactly as ``orjson.dumps`` raises it.
+        JsonEncodeError: For anything but a lone surrogate: a value neither the encoder nor
+            ``default`` can write.
 
     Example:
         >>> result = json_bytes({"p": "a" + chr(0xDCFF)}, default=str)
         >>> result.data == b'{"p":"a' + chr(0xFFFD).encode() + b'"}', result.replaced
         (True, ('p',))
     """
-    option = orjson.OPT_INDENT_2 if indent else 0
     try:
-        return JsonBytes(orjson.dumps(value, default=default, option=option), ())
-    except orjson.JSONEncodeError:
+        return JsonBytes(_dumps(value, default=default, indent=indent), ())
+    except JsonEncodeError:
         repairer = _Repairer(default)
         repaired = repairer.value(value, "")
         if not repairer.paths:
             raise
     # dict.fromkeys: a key and its value can both be replaced and would name one path twice.
-    return JsonBytes(orjson.dumps(repaired, default=default, option=option), tuple(dict.fromkeys(repairer.paths)))
+    return JsonBytes(_dumps(repaired, default=default, indent=indent), tuple(dict.fromkeys(repairer.paths)))
+
+
+def _dumps(value: object, *, default: Default | None, indent: bool) -> bytes:
+    try:
+        return pydantic_core.to_json(value, indent=2 if indent else None, fallback=default, inf_nan_mode="null")
+    except pydantic_core.PydanticSerializationError as error:
+        raise JsonEncodeError(*error.args) from error
 
 
 class Repaired(NamedTuple):
@@ -142,11 +159,11 @@ def repair_surrogates(value: object) -> Repaired:
 
 
 def record_json_bytes(record: PSRecord) -> JsonBytes:
-    """Dump ``record`` as JSON bytes (``orjson.dumps(record.to_dict())``), writing each lone surrogate as U+FFFD.
+    """Dump ``record`` as JSON bytes (``record.to_dict()`` encoded), writing each lone surrogate as U+FFFD.
 
     The record is dumped with its surrogate mapping keys kept
     (:func:`~pwshpy.domain.records.to_dict_keeping_surrogate_keys`), so a repaired key is named in
-    the returned paths like a repaired value; the bytes equal ``orjson.dumps(record.to_dict())``
+    the returned paths like a repaired value; the bytes equal ``record.to_dict()`` encoded
     whenever that has nothing to repair in a value.
 
     Args:
@@ -156,7 +173,7 @@ def record_json_bytes(record: PSRecord) -> JsonBytes:
         As :func:`json_bytes`: the bytes and the replaced field paths (``value``).
 
     Raises:
-        orjson.JSONEncodeError: For anything but a lone surrogate, as ``orjson.dumps`` raises it.
+        JsonEncodeError: For anything but a lone surrogate: a value the encoder cannot write.
 
     Example:
         >>> from pwshpy.domain.records import EnvVar
@@ -264,9 +281,9 @@ class _Repairer:
         return repaired
 
     def _leaf(self, leaf: object, path: str) -> object:
-        # A leaf orjson writes natively stays as it is. One it hands to ``default`` (a Path for
-        # emit_json) is converted here only when the converted text holds a surrogate, so an
-        # integer orjson cannot write is never turned into a string and still raises.
+        # A leaf the encoder writes natively stays as it is. One that turns into text (a Path for
+        # emit_json) is converted here only when the converted text holds a surrogate, so a value
+        # the encoder cannot write is never turned into a string and still raises.
         if self._default is None or leaf is None or isinstance(leaf, (bool, int, float)):
             return leaf
         converted = self._default(leaf)
@@ -290,6 +307,7 @@ def _join(path: str, segment: str) -> str:
 
 __all__ = [
     "JsonBytes",
+    "JsonEncodeError",
     "Repaired",
     "describe_output_replacements",
     "describe_replacements",

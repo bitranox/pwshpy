@@ -6,6 +6,23 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- pwshpy no longer depends on `orjson`: JSON is written and read by `pydantic-core`, which pydantic
+  already brings and which has a free-threaded build. The orjson advisory ignores and its cooldown
+  exemption are gone.
+- An integer outside the 64-bit range (in a `CimInstance.properties` bag, a `DiskUsage` size, a
+  REST body) is now written exactly by `--json`, `--jsonl` and `ps.write_records`; orjson refused it
+  with `orjson.JSONEncodeError`.
+- A value that cannot be written as JSON raises `pwshpy.adapters.native.record_json.JsonEncodeError`,
+  a `TypeError` like the `orjson.JSONEncodeError` it replaces; an unwritable REST `json_body` still
+  raises `TypeError`. NaN and infinity are written as `null`, as before.
+- Runtime floors raised: `lib_log_rich>=8.3.1`, `lib_layered_config>=9.1.1` (both now on
+  pydantic-core). The dev extra requires `fake-winreg>=1.13.1`, which dropped orjson too.
+- `--set` values that are `NaN`, `Infinity`, overflow a float (`1e400`) or hold a byte that is not
+  valid UTF-8 stay text, and a REST response holding a `NaN` or `Infinity` literal is still refused
+  as not JSON.
+
 ## [1.16.0] - 2026-12-11
 
 ### Changed

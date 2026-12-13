@@ -191,6 +191,12 @@ def test_coerce_value_negative_float() -> None:
 
 
 @pytest.mark.os_agnostic
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "-Infinity", "1e400", "[1, 1e400]", '{"a": -1e400}'])
+def test_coerce_value_keeps_a_non_finite_number_as_text(raw: str) -> None:
+    """A value that would parse to NaN or infinity stays the string the user typed."""
+    assert coerce_value(raw) == raw
+
+
 def test_coerce_value_scientific_notation() -> None:
     """Scientific notation coerces to float."""
     result = coerce_value("1e10")
@@ -217,7 +223,7 @@ def test_parse_override_unicode_value() -> None:
 
 @pytest.mark.os_agnostic
 def test_parse_override_value_with_newline_json() -> None:
-    """JSON string with escaped newline is parsed by orjson as a real newline."""
+    """JSON string with escaped newline is parsed as a real newline."""
     result = parse_override('s.key="line1\\nline2"')
 
     assert result.value == "line1\nline2"

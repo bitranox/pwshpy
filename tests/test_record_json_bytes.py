@@ -1,24 +1,21 @@
-"""Record JSON bytes: ``model_dump_json()`` against the ``orjson.dumps(to_dict())`` chain.
+"""Record JSON bytes: ``model_dump_json()`` against the ``pydantic_core.to_json(to_dict())`` chain.
 
 ``write_records`` and the CLI's ``--json`` / ``--jsonl`` serialise a record through
-``record_json_bytes``, whose fast path is ``orjson.dumps(record.to_dict())`` (the chain). Those
+``record_json_bytes``, whose fast path is ``pydantic_core.to_json(record.to_dict())`` (the chain). Those
 bytes are a public contract (JSONL files, piped CLI output), so replacing the chain with Pydantic's
 own ``model_dump_json()`` is only safe if the two agree for every record and every value a record
 can carry.
 
 They agree on the bytes of every ordinary record: one representative instance per concrete
 :class:`PSRecord` subclass below, with aware and naive datetimes, non-ASCII, emoji and control
-characters, awkward floats (0.1, 1e20, inf, nan, -0.0), 64-bit boundary integers, empty
-containers, nested records, enums and ``SecretStr``. They do NOT agree at the edges pinned by
-the ``test_differs_*`` tests, which is why both call sites keep the chain:
+characters, awkward floats (0.1, 1e20, inf, nan, -0.0), 64-bit boundary integers and integers
+beyond them, empty containers, nested records, enums and ``SecretStr``. They do NOT agree at the
+edges pinned by the ``test_differs_*`` tests, which is why both call sites keep the chain:
 
-* an integer outside orjson's range (below -2**63 or above 2**64-1), in an ``int`` field or in
-  an open ``properties`` / ``output`` bag: the chain raises ``orjson.JSONEncodeError`` (a
-  ``TypeError``), ``model_dump_json()`` writes the number;
 * a lone surrogate in a string (a non-UTF-8 environment variable on POSIX decodes to one): the
-  raw chain raises ``orjson.JSONEncodeError`` (a ``TypeError``), which ``record_json_bytes``
-  catches to write each surrogate as U+FFFD and report the field, while ``model_dump_json()``
-  raises ``PydanticSerializationError`` (a ``ValueError``) and gives no such hook;
+  raw chain raises ``PydanticSerializationError``, which ``record_json_bytes`` catches to write
+  each surrogate as U+FFFD and report the field, while ``model_dump_json()`` raises and gives no
+  such hook;
 * non-UTF-8 ``bytes`` in an open bag: the chain raises ``UnicodeDecodeError`` from ``to_dict``,
   ``model_dump_json()`` raises ``PydanticSerializationError``.
 
@@ -35,7 +32,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID
 
-import orjson
+import pydantic_core
 import pytest
 from pydantic import SecretStr
 from pydantic_core import PydanticSerializationError
@@ -340,7 +337,7 @@ _RECORDS: list[PSRecord] = [
 
 def _chain(record: PSRecord) -> bytes:
     """The raw chain: what the call sites write for every record without a lone surrogate."""
-    return orjson.dumps(record.to_dict())
+    return pydantic_core.to_json(record.to_dict(), inf_nan_mode="null")
 
 
 def _concrete_record_classes() -> set[type[PSRecord]]:
@@ -361,7 +358,7 @@ def test_every_concrete_record_class_has_a_representative() -> None:
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize("record", _RECORDS, ids=lambda record: type(record).__name__)
-def test_model_dump_json_bytes_equal_the_orjson_chain(record: PSRecord) -> None:
+def test_model_dump_json_bytes_equal_the_chain(record: PSRecord) -> None:
     """For every ordinary record the two serialisations produce the same bytes."""
     assert record.model_dump_json().encode() == _chain(record)
 
@@ -376,33 +373,30 @@ def test_secret_is_masked_identically_in_both() -> None:
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize("value", [2**64, -(2**63) - 1, 10**30], ids=["u64_max_plus_1", "i64_min_minus_1", "1e30"])
-def test_differs_on_an_integer_outside_orjson_range(value: int) -> None:
-    """The chain refuses an integer orjson cannot hold; model_dump_json writes it."""
+def test_agrees_on_an_integer_outside_64_bits(value: int) -> None:
+    """Both write an integer of any size exactly, with the same bytes."""
     for record in (
         CimInstance(class_name="c", properties={"v": value}),
         DiskUsage(device="d", mountpoint="/", fstype="x", total=value, used=0, free=0, percent=0.0),
     ):
-        assert str(value).encode() in record.model_dump_json().encode()
-        with pytest.raises(orjson.JSONEncodeError, match="Integer exceeds 64-bit range"):
-            _chain(record)
+        assert str(value).encode() in _chain(record)
+        assert record.model_dump_json().encode() == _chain(record)
 
 
 @pytest.mark.os_agnostic
 def test_differs_on_a_lone_surrogate_in_a_string() -> None:
-    """The raw chain and model_dump_json both refuse a lone surrogate, with a different exception.
+    """The raw chain and model_dump_json both refuse a lone surrogate; only the call sites repair it.
 
-    The call sites do not raise: record_json_bytes catches the chain's ``JSONEncodeError`` and
-    writes U+FFFD (pinned below and in tests/test_record_json.py). ``model_dump_json`` raises a
-    ``ValueError`` instead, so switching to it would need that fallback rebuilt on another error.
+    record_json_bytes catches the chain's refusal and writes U+FFFD (pinned below and in
+    tests/test_record_json.py); ``model_dump_json`` offers no such hook, so switching to it would
+    need that fallback rebuilt.
     """
     record = EnvVar(name="X", value="a" + chr(0xDCFF))
-    with pytest.raises(orjson.JSONEncodeError, match="surrogates not allowed"):
+    with pytest.raises(PydanticSerializationError, match="surrogates not allowed"):
         _chain(record)
     with pytest.raises(PydanticSerializationError, match="surrogates not allowed"):
         record.model_dump_json()
-    assert issubclass(orjson.JSONEncodeError, TypeError)
-    assert issubclass(PydanticSerializationError, ValueError)
-    assert not issubclass(PydanticSerializationError, TypeError)
+    assert record_json_bytes(record).replaced == ("value",)
 
 
 @pytest.mark.os_agnostic
@@ -427,20 +421,19 @@ def test_differs_on_non_utf8_bytes_in_an_open_bag() -> None:
 
 
 @pytest.mark.os_agnostic
-def test_write_records_still_uses_the_chain(tmp_path: Path) -> None:
-    """write_records raises what the chain raises, so a switch would show here first."""
-    record = CimInstance(class_name="c", properties={"v": 2**64})
-    with pytest.raises(orjson.JSONEncodeError, match="Integer exceeds 64-bit range"):
-        write_records(tmp_path / "out.jsonl", [record])
+def test_write_records_writes_an_integer_outside_64_bits_exactly(tmp_path: Path) -> None:
+    target = tmp_path / "out.jsonl"
+    write_records(target, [CimInstance(class_name="c", properties={"v": 2**64})])
+    assert target.read_bytes() == b'{"class_name":"c","properties":{"v":18446744073709551616}}\n'
 
 
 @pytest.mark.os_agnostic
 @pytest.mark.parametrize("fmt", [RecordFormat.JSONL, RecordFormat.JSON])
-def test_cli_emit_still_uses_the_chain(fmt: RecordFormat) -> None:
-    """--json / --jsonl raise what the chain raises, so a switch would show here first."""
-    record = CimInstance(class_name="c", properties={"v": 2**64})
-    with pytest.raises(orjson.JSONEncodeError, match="Integer exceeds 64-bit range"):
-        emit([record], fmt)
+def test_cli_emit_writes_an_integer_outside_64_bits_exactly(
+    fmt: RecordFormat, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    emit([CimInstance(class_name="c", properties={"v": 2**64})], fmt)
+    assert b'"v":18446744073709551616' in capsysbinary.readouterr().out
 
 
 @pytest.mark.os_agnostic

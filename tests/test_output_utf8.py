@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 
-import orjson
+import pydantic_core
 import pytest
 
 from pwshpy.adapters.cli.output import RecordFormat, emit, emit_json
@@ -42,7 +42,7 @@ def test_jsonl_is_utf8_on_a_cp1252_stdout(monkeypatch: pytest.MonkeyPatch, value
     emit([EnvVar(name="A", value=value), EnvVar(name="B", value="plain")], RecordFormat.JSONL)
     sys.stdout.flush()
     lines = sink.getvalue().decode("utf-8").splitlines()
-    assert [orjson.loads(line)["value"] for line in lines] == [value, "plain"]
+    assert [pydantic_core.from_json(line)["value"] for line in lines] == [value, "plain"]
 
 
 @pytest.mark.os_agnostic
@@ -52,7 +52,7 @@ def test_json_array_is_utf8_on_a_cp1252_stdout(monkeypatch: pytest.MonkeyPatch, 
     sink = _cp1252_stdout(monkeypatch)
     emit([EnvVar(name="A", value=value), EnvVar(name="B", value="plain")], RecordFormat.JSON)
     sys.stdout.flush()
-    parsed = orjson.loads(sink.getvalue().decode("utf-8"))
+    parsed = pydantic_core.from_json(sink.getvalue().decode("utf-8"))
     assert [row["value"] for row in parsed] == [value, "plain"]
 
 
@@ -62,7 +62,7 @@ def test_emit_json_is_utf8_on_a_cp1252_stdout(monkeypatch: pytest.MonkeyPatch) -
     sink = _cp1252_stdout(monkeypatch)
     emit_json({"name": _GERMAN, "other": _BEYOND_CP1252})
     sys.stdout.flush()
-    assert orjson.loads(sink.getvalue().decode("utf-8")) == {"name": _GERMAN, "other": _BEYOND_CP1252}
+    assert pydantic_core.from_json(sink.getvalue().decode("utf-8")) == {"name": _GERMAN, "other": _BEYOND_CP1252}
 
 
 @pytest.mark.os_agnostic
@@ -83,17 +83,17 @@ def test_text_written_earlier_stays_ahead_of_the_json(monkeypatch: pytest.Monkey
     sys.stdout.flush()
     first, second = sink.getvalue().decode("utf-8").splitlines()
     assert first == "before"
-    assert orjson.loads(second)["value"] == _GERMAN
+    assert pydantic_core.from_json(second)["value"] == _GERMAN
 
 
 @pytest.mark.os_agnostic
 def test_ascii_jsonl_bytes_are_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An ASCII-only record is written byte for byte as orjson renders it, LF-terminated."""
+    """An ASCII-only record is written byte for byte as pydantic-core renders it, LF-terminated."""
     sink = _cp1252_stdout(monkeypatch)
     record = EnvVar(name="PATH", value="/usr/bin")
     emit([record], RecordFormat.JSONL)
     sys.stdout.flush()
-    assert sink.getvalue() == orjson.dumps(record.to_dict()) + b"\n"
+    assert sink.getvalue() == pydantic_core.to_json(record.to_dict()) + b"\n"
 
 
 @pytest.mark.os_agnostic
@@ -111,5 +111,9 @@ def test_cli_pipe_is_utf8_under_a_cp1252_io_encoding(flag: str) -> None:
     )
     assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
     text = completed.stdout.decode("utf-8")
-    rows = [orjson.loads(line) for line in text.splitlines()] if flag == "--jsonl" else orjson.loads(text)
+    rows = (
+        [pydantic_core.from_json(line) for line in text.splitlines()]
+        if flag == "--jsonl"
+        else pydantic_core.from_json(text)
+    )
     assert {row["name"]: row["value"] for row in rows}["PWSHPY_X8_PROBE"] == _GERMAN

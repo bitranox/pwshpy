@@ -2,7 +2,7 @@
 
 Typed equivalents of ``Invoke-WebRequest`` (returns a :class:`WebResponse`) and
 ``Invoke-RestMethod`` (returns the parsed JSON).  Built on ``urllib.request`` +
-``orjson``; the URL scheme is restricted to http/https.
+``pydantic_core``; the URL scheme is restricted to http/https.
 
 Contents:
     * :func:`invoke_web_request` - an HTTP request returning a typed WebResponse.
@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
-import orjson
+import pydantic_core
 
 from ...domain.errors import NativeCallError, OperationTimeoutError, ResponseTooLargeError
 from ...domain.records import WebResponse
@@ -268,7 +268,10 @@ def invoke_rest_method(  # noqa: PLR0913 - mirrors the RestInvoker port: Invoke-
     outgoing = dict(headers or {})
     body: str | None = None
     if json_body is not None:
-        body = orjson.dumps(json_body).decode("utf-8")
+        try:
+            body = pydantic_core.to_json(json_body, inf_nan_mode="null").decode("utf-8")
+        except pydantic_core.PydanticSerializationError as exc:
+            raise TypeError(*exc.args) from exc
         outgoing.setdefault("Content-Type", "application/json")
     response = invoke_web_request(
         url,
@@ -284,8 +287,8 @@ def invoke_rest_method(  # noqa: PLR0913 - mirrors the RestInvoker port: Invoke-
         # than adopt pwsh's text fallback (every other non-JSON body still raises).
         return None
     try:
-        return orjson.loads(response.text)
-    except orjson.JSONDecodeError as exc:
+        return pydantic_core.from_json(response.text, allow_inf_nan=False)
+    except ValueError as exc:
         raise native_error(f"response from {url!r} is not JSON: {exc}", exc) from exc
 
 

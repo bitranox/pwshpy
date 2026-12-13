@@ -44,6 +44,9 @@ _THREAD_SUSPEND_RESUME = 0x0002
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
 _POLL_SECONDS = 0.05
+# How long kill() waits for the terminated job to empty. Termination of a whole job normally
+# completes in milliseconds; the bound only catches a member stuck in a kernel call.
+_KILL_GRACE_SECONDS = 10.0
 _INHERIT_HANDLE = False  # the bInheritHandle argument; pywin32 takes it positionally only
 _TERMINATED_EXIT_CODE = 1
 
@@ -169,8 +172,22 @@ class WindowsJobTree:
         return True
 
     def kill(self) -> None:
-        """Terminate every process in the job, then reap the program itself."""
+        """Terminate every process in the job, wait until the job is empty, then reap the program.
+
+        Raises:
+            NativeCallError: The job still held a process ``_KILL_GRACE_SECONDS`` after
+                ``TerminateJobObject``, so the tree cannot be reported as killed.
+        """
         _native("TerminateJobObject", self._win32job.TerminateJobObject, self._job, _TERMINATED_EXIT_CODE)
+        # TerminateJobObject acts as TerminateProcess on each member, which only starts the
+        # termination and returns: a grandchild could still run (and write) after kill() returned,
+        # while the caller reports the tree killed. The program's own handle (popen.wait) covers
+        # only the program, so the job itself is asked until it is empty.
+        if not self.wait(time.monotonic() + _KILL_GRACE_SECONDS):
+            raise NativeCallError(
+                f"wait_tree: {self._active_processes()} process(es) still in the job "
+                f"{_KILL_GRACE_SECONDS:g}s after TerminateJobObject."
+            )
         if self._popen is not None:
             self._popen.wait()
 

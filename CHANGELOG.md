@@ -23,6 +23,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   valid UTF-8 stay text, and a REST response holding a `NaN` or `Infinity` literal is still refused
   as not JSON.
 
+### Fixed
+
+- On Windows, `exec(wait_tree=True)` with a timeout raised its `OperationTimeoutError` ("its process
+  tree was killed") as soon as `TerminateJobObject` returned, which only starts the termination: a
+  grandchild could still run for a moment after the error was raised. The kill now waits until the
+  job holds no process, and raises `NativeCallError` if one is still there 10 seconds later.
+
 ## [1.16.0] - 2026-12-11
 
 ### Changed

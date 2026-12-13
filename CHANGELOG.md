@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-13
+
 ### Changed
 
 - pwshpy no longer depends on `orjson`: JSON is written and read by `pydantic-core`, which pydantic

@@ -14,7 +14,7 @@ from __future__ import annotations
 import rich_click as click
 
 from ....domain.enums import RunnerFormat
-from ....domain.packing import PackOptions
+from ....domain.packing import MIN_UV_AUTO, PackOptions
 from ....domain.records import PackedScript
 from ..constants import CLICK_CONTEXT_SETTINGS
 from ..context import get_cli_context
@@ -53,6 +53,17 @@ from ._common import resolve_format
         "admin rights, as its -PwshPyElevate / --pwshpy-elevate switch does."
     ),
 )
+@option(
+    "--min-uv",
+    "min_uv",
+    default=MIN_UV_AUTO,
+    show_default=True,
+    help=(
+        "Oldest uv the runner runs the script with (X.Y.Z): it updates an older uv it finds "
+        "(uv self update), or installs a current one. 'auto' takes the version of the uv this machine "
+        "runs; 'none' records no minimum."
+    ),
+)
 @option("--json", "as_json", is_flag=True, default=False, help="Emit the manifest as a JSON array.")
 @option("--jsonl", "as_jsonl", is_flag=True, default=False, help="Emit the manifest as one JSON line.")
 @click.pass_context
@@ -67,6 +78,7 @@ def cli_pack(
     runner_format: str,
     force: bool,
     elevate: bool,
+    min_uv: str,
     as_json: bool,
     as_jsonl: bool,
 ) -> None:
@@ -85,9 +97,11 @@ def cli_pack(
         force=force,
         format=RunnerFormat(runner_format),
         elevate=elevate,
+        min_uv=min_uv,
     )
     manifest = get_cli_context(ctx).services.ps.pack_script(entry, dest, options=options)
     _warn_on_undeclared(manifest)
+    _warn_on_no_min_uv(manifest, requested=min_uv)
     emit([manifest], resolve_format(as_json, as_jsonl))
 
 
@@ -124,6 +138,21 @@ def _warn_on_undeclared(manifest: PackedScript) -> None:
     click.echo(
         f"warning: {manifest.entry} imports {', '.join(manifest.external_imports)} but declares no "
         "dependencies. Add a PEP 723 block to it (or pass --with) or the pack will fail on the target machine.",
+        err=True,
+    )
+
+
+def _warn_on_no_min_uv(manifest: PackedScript, *, requested: str) -> None:
+    """Warn when ``--min-uv auto`` found no uv to read a version from, so the runner records no minimum.
+
+    Such a runner runs whatever uv it finds, an old one included, so a script needing a recent
+    Python can fail on the target with uv's "No download found". Asked-for ``none`` stays silent.
+    """
+    if requested != MIN_UV_AUTO or manifest.min_uv:
+        return
+    click.echo(
+        f"warning: no uv found to read a version from (the UV variable, then PATH), so {manifest.output_path} "
+        "records no minimum uv version and runs whatever uv it finds; pass --min-uv X.Y.Z to set one.",
         err=True,
     )
 

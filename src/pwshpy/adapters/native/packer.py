@@ -28,7 +28,10 @@ import base64
 import binascii
 import hashlib
 import io
+import os
 import shlex
+import shutil
+import subprocess  # nosec B404 - only `uv --version` of the packing machine's uv, a fixed argv, no shell
 import sys
 import tarfile
 import zipfile
@@ -40,6 +43,8 @@ from ...domain.enums import ImportKind, RunnerFormat
 from ...domain.errors import PackError
 from ...domain.packing import (
     DEFAULT_PACK_OPTIONS,
+    MIN_UV_AUTO,
+    MIN_UV_NONE,
     SHIM_MODULE,
     FileDigest,
     PackOptions,
@@ -51,6 +56,8 @@ from ...domain.packing import (
     extract_script_metadata,
     has_git_source,
     iter_import_candidates,
+    normalise_min_uv,
+    parse_uv_version,
     render_posix_runner,
     render_runner,
     render_shim,
@@ -106,6 +113,14 @@ _SH_ENTRY_PREFIX = "PWSHPY_ENTRY='"
 #: or by a pwshpy that had no such option, carries neither.
 _ELEVATE_LINES = frozenset({"$PwshPyPackedElevate = $true", "PWSHPY_PACKED_ELEVATE=1"})
 
+#: Prefixes of the line recording the minimum uv version inside a generated runner (PowerShell / POSIX),
+#: each followed by the version as a quoted word; a runner packed without one quotes nothing.
+_MIN_UV_PREFIXES = ("$PwshPyMinUv = ", "PWSHPY_MIN_UV=")
+
+#: How long pack waits for ``uv --version`` before recording no minimum: the answer is local, so a uv
+#: that takes longer is broken, and the pack must not hang on it.
+_UV_VERSION_TIMEOUT = 60
+
 
 def pack_script(
     entry: str | Path, dest: str | Path | None = None, *, options: PackOptions = DEFAULT_PACK_OPTIONS
@@ -136,6 +151,7 @@ def pack_script(
         ('tool.py', 2, True)
     """
     entry_path = _existing_file(Path(entry), "entry script")
+    min_uv = _resolve_min_uv(options.min_uv)
     root_path = Path(options.root).expanduser().resolve() if options.root is not None else entry_path.parent
     fmt = _resolve_format(options.format, dest)
     default_suffix = ".sh" if fmt is RunnerFormat.SH else ".ps1"
@@ -171,6 +187,7 @@ def pack_script(
         python_request=extract_requires_python(metadata),
         has_git_source=has_git_source(metadata, options.with_packages),
         elevate=options.elevate,
+        min_uv=min_uv,
     )
     template = _read_template(fmt)
     runner = render_runner(template, content) if fmt is RunnerFormat.PS1 else render_posix_runner(template, content)
@@ -185,6 +202,7 @@ def pack_script(
         external_imports=collected.external,
         has_script_metadata=bool(metadata),
         elevate=options.elevate,
+        min_uv=min_uv,
     )
 
 
@@ -233,7 +251,51 @@ def unpack_script(source: str | Path, dest: str | Path, *, force: bool = False) 
         payload_sha256=hashlib.sha256(payload).hexdigest(),
         payload_bytes=len(payload),
         elevate=_extract_packed_elevate(text),
+        min_uv=_extract_min_uv(text),
     )
+
+
+def _resolve_min_uv(requested: str) -> str:
+    """The minimum uv version to record for :attr:`PackOptions.min_uv` ``requested``, ``""`` for none.
+
+    Raises:
+        PackError: When ``requested`` is neither ``auto``, ``none`` nor a version.
+
+    Example:
+        >>> _resolve_min_uv("none"), _resolve_min_uv("0.13")
+        ('', '0.13.0')
+    """
+    if requested == MIN_UV_NONE:
+        return ""
+    if requested == MIN_UV_AUTO:
+        return _packing_uv_version()
+    return normalise_min_uv(requested)
+
+
+def _packing_uv_version() -> str:
+    """The version of the uv this machine runs, ``""`` when there is none to ask or it names none.
+
+    uv sets ``UV`` to its own path for every program it runs (``uv run``, ``uvx``), so a pack started
+    through uv asks that uv; otherwise the first ``uv`` on ``PATH``. A uv that cannot be started,
+    fails or prints no version line leaves no minimum, which the CLI reports.
+    """
+    uv = os.environ.get("UV") or shutil.which("uv")
+    if not uv:
+        return ""
+    try:
+        answer = subprocess.run(  # noqa: S603  # nosec B603 - argv of a uv path and a fixed flag, no shell
+            [uv, "--version"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_UV_VERSION_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if answer.returncode != 0:
+        return ""
+    return parse_uv_version(answer.stdout)
 
 
 def _collect_sources(entry: Path, root: Path, include: Iterable[str | Path]) -> _CollectedSources:
@@ -478,6 +540,30 @@ def _extract_packed_elevate(text: str) -> bool:
         False
     """
     return any(line.strip() in _ELEVATE_LINES for line in text.splitlines())
+
+
+def _extract_min_uv(text: str) -> str:
+    """The minimum uv version a generated runner records (either format), ``""`` for none.
+
+    Example:
+        >>> _extract_min_uv("x\\nPWSHPY_MIN_UV='0.13.15'\\n"), _extract_min_uv("$PwshPyMinUv = ''")
+        ('0.13.15', '')
+        >>> _extract_min_uv("PWSHPY_MIN_UV='1; x'")
+        ''
+    """
+    for line in text.splitlines():
+        stripped = line.strip()
+        for prefix in _MIN_UV_PREFIXES:
+            if not stripped.startswith(prefix):
+                continue
+            value = stripped[len(prefix) :]
+            # Both runners quote the value in single quotes ('' for none); a quote inside it is never written.
+            value = value.removeprefix("'").removesuffix("'")
+            try:
+                return normalise_min_uv(value) if value else ""
+            except PackError:
+                return ""
+    return ""
 
 
 def _extract_zip_members(payload: bytes, target: Path, *, force: bool) -> list[str]:

@@ -4,7 +4,8 @@
 # This file carries the Python script '@@PWSHPY_ENTRY_NAME@@' and its local modules as a base64 tar.
 # Running it unpacks them into a per-user cache, installs `uv` if this machine has none, runs the
 # script, and exits with the script's own exit code. Nothing needs to be installed first, not even
-# Python.
+# Python. A file packed with a minimum uv version (--pwshpy-info names it) first updates an older uv
+# it finds (`uv self update`), or installs a current one when that does not bring it to the minimum.
 #
 # It is strict POSIX sh, so it runs the same under any /bin/sh (dash, busybox ash, macOS sh, bash)
 # and regardless of your login shell (zsh, fish, ...).
@@ -18,7 +19,8 @@
 #     --pwshpy-help          show this help and exit
 #     --pwshpy-info          show the payload manifest and exit
 #     --pwshpy-clean         discard the cached extraction and unpack again
-#     --pwshpy-no-install-uv fail instead of installing uv when it is missing
+#     --pwshpy-no-install-uv fail instead of installing uv when it is missing, or updating one
+#                            older than the minimum this file was packed with
 #     --pwshpy-elevate       relaunch under sudo first; exit 77 if sudo refuses. A file
 #                            packed with `pwshpy pack --elevate` does this without the
 #                            switch (--pwshpy-info shows "elevate : yes" then)
@@ -119,6 +121,11 @@ PWSHPY_FILE_HASHES=@@PWSHPY_FILE_HASHES@@
 PWSHPY_ANCHOR=/
 # The packed script's requires-python ('' for none): the request a root run hands `uv python find`.
 PWSHPY_PYTHON_REQUEST=@@PWSHPY_PYTHON_REQUEST@@
+# The oldest uv this file runs the script with, X.Y.Z ('' for none; `pwshpy pack --min-uv`, by default
+# the version of the uv that packed it). A uv that knows no download of the Python the script needs
+# fails with "No download found for request", so an older uv found is updated or replaced first
+# (pwshpy_require_current_uv). With none recorded, uv's version is never asked.
+PWSHPY_MIN_UV=@@PWSHPY_MIN_UV@@
 # 1 when the packed script has a git source (pack-time detection, which errs towards 1): a root run then
 # refuses a git older than 2.32.
 PWSHPY_GIT_SOURCE=@@PWSHPY_GIT_SOURCE@@
@@ -518,11 +525,13 @@ pwshpy_uv_home() {
 
 # Prints the uv to run. Not root: the first uv on PATH, then the fixed install locations. As root:
 # EVERY uv on PATH in order, then the fixed locations, the first that passes pwshpy_uv_acceptable -
-# a planted uv early on PATH must not hide a trusted one later on it.
+# a planted uv early on PATH must not hide a trusted one later on it. With a minimum "$1" (X.Y.Z),
+# after a fresh install, the first such uv that is that version or later.
 pwshpy_find_uv() {
+    _fu_min=${1:-}
     if [ "$PWSHPY_AS_ROOT" != "1" ]; then
-        if command -v uv >/dev/null 2>&1; then
-            command -v uv
+        if _fu_first=$(command -v uv 2>/dev/null) && pwshpy_uv_meets "$_fu_first" "$_fu_min"; then
+            printf '%s' "$_fu_first"
             return 0
         fi
     else
@@ -535,7 +544,7 @@ pwshpy_find_uv() {
             IFS=$_fu_oldifs
             set +f
             # An empty PATH entry means the working directory; spelled "." it is refused as relative.
-            if pwshpy_uv_acceptable "${_fu_dir:-.}/uv"; then
+            if pwshpy_uv_acceptable "${_fu_dir:-.}/uv" && pwshpy_uv_meets "${_fu_dir:-.}/uv" "$_fu_min"; then
                 printf '%s' "${_fu_dir:-.}/uv"
                 return 0
             fi
@@ -555,12 +564,123 @@ pwshpy_find_uv() {
         _fu_cargo=${CARGO_HOME:+$CARGO_HOME/bin/uv}
     fi
     for _c in "$_fu_home/.local/bin/uv" "$_fu_home/.cargo/bin/uv" /usr/local/bin/uv "$_fu_xdg" "$_fu_cargo"; do
-        if pwshpy_uv_acceptable "$_c"; then
+        if pwshpy_uv_acceptable "$_c" && pwshpy_uv_meets "$_c" "$_fu_min"; then
             printf '%s' "$_c"
             return 0
         fi
     done
     return 1
+}
+
+# Prints the X.Y.Z the first line of `"$1" --version` starts with ("uv 0.13.15 (abc123 2026-12-10)",
+# "uv 0.13.15+3", "uv 0.14.0-rc.1": only the three numbers count, as pack records them), leading zeros
+# dropped, or nothing when the call fails or names none. As root it runs only a uv that passed
+# pwshpy_uv_acceptable.
+pwshpy_uv_version() {
+    _uvv_out=$("$1" --version 2>/dev/null) || return 0
+    _uvv_pattern='^[[:space:]]*uv \([0-9]\{1,9\}\)\.\([0-9]\{1,9\}\)\.\([0-9]\{1,9\}\)\([^0-9].*\)\{0,1\}$'
+    _uvv_numbers=$(printf '%s\n' "$_uvv_out" | sed -n "1s/$_uvv_pattern/\\1 \\2 \\3/p")
+    [ -n "$_uvv_numbers" ] || return 0
+    read -r _uvv_a _uvv_b _uvv_c <<__PWSHPY_UV_VERSION__
+$_uvv_numbers
+__PWSHPY_UV_VERSION__
+    printf '%s.%s.%s' "$(pwshpy_decimal "$_uvv_a")" "$(pwshpy_decimal "$_uvv_b")" "$(pwshpy_decimal "$_uvv_c")"
+}
+
+# Prints the decimal digits "$1" without leading zeros ("0" for all zeros).
+pwshpy_decimal() {
+    _dec=$1
+    while [ "${_dec#0}" != "$_dec" ] && [ -n "${_dec#0}" ]; do
+        _dec=${_dec#0}
+    done
+    printf '%s' "$_dec"
+}
+
+# Returns 0 when the X.Y.Z "$1" is the X.Y.Z "$2" or later, number by number (each at most nine digits,
+# no leading zeros: pack and pwshpy_uv_version write no other), so 0.13.15 is later than 0.9.30. An
+# empty "$1" never is.
+pwshpy_version_at_least() {
+    [ -n "$1" ] || return 1
+    _va_have=$1.
+    _va_need=$2.
+    for _va_i in 1 2 3; do
+        _va_h=${_va_have%%.*}
+        _va_n=${_va_need%%.*}
+        [ "$_va_h" -gt "$_va_n" ] && return 0
+        [ "$_va_h" -lt "$_va_n" ] && return 1
+        _va_have=${_va_have#*.}
+        _va_need=${_va_need#*.}
+    done
+    return 0
+}
+
+# Returns 0 when the uv "$1" may run the script for the minimum "$2": always without one (its version
+# is never asked), else when it is that version or later.
+pwshpy_uv_meets() {
+    [ -n "$2" ] || return 0
+    pwshpy_version_at_least "$(pwshpy_uv_version "$1")" "$2"
+}
+
+# Runs `"$1" self update` and prints the last line it printed (stderr first, where uv reports), its
+# output kept from the terminal; returns its exit status. As root with only the account's own home and
+# the fixed PATH in its environment, under umask 022, as uv's installer (pwshpy_installer_env): sudo -E
+# or env_keep hand the caller's variables over, and uv's updater reads its download-URL, proxy and
+# certificate variables, so the caller would choose what replaces a uv root then runs.
+pwshpy_uv_self_update() {
+    _iu_home=$(pwshpy_uv_home)
+    if _su_out=$(pwshpy_installer_env "$1" self update 2>&1); then
+        _su_rc=0
+    else
+        _su_rc=$?
+    fi
+    printf '%s\n' "$_su_out" | sed -n -e '/[^[:space:]]/h' -e '${x;s/^[[:space:]]*//;s/[[:space:]]*$//;p;}'
+    return "$_su_rc"
+}
+
+# Sets PWSHPY_UV to the uv to run the script with, for the uv PWSHPY_UV the search found in a file packed
+# with a minimum (PWSHPY_MIN_UV): left as it is when it is that version or later. Otherwise
+# `uv self update` runs once (a uv a package manager installed refuses it, a machine without internet
+# fails it) and one line on stderr names the outcome; kept when that brought it there (as root: still
+# passing pwshpy_uv_acceptable); else uv's installer runs (pwshpy_install_uv) and the first uv of that
+# version or later the search then finds is taken, or the run stops with 127. --pwshpy-no-install-uv
+# stops it with 127 before either.
+pwshpy_require_current_uv() {
+    _cu_version=$(pwshpy_uv_version "$PWSHPY_UV")
+    pwshpy_version_at_least "$_cu_version" "$PWSHPY_MIN_UV" && return 0
+    if [ -n "$_cu_version" ]; then
+        _cu_why="uv $_cu_version at $PWSHPY_UV is older than $PWSHPY_MIN_UV, the oldest uv this script runs with"
+    else
+        _cu_why="the uv at $PWSHPY_UV names no version this runner can read, and this script runs with uv"
+        _cu_why="$_cu_why $PWSHPY_MIN_UV or later"
+    fi
+    _cu_remedy="update it (uv self update) or install a current uv from https://astral.sh/uv"
+    if [ "$PWSHPY_NO_INSTALL_UV" = "1" ]; then
+        pwshpy_die "$_cu_why, and --pwshpy-no-install-uv was given: $_cu_remedy" 127
+    fi
+    if _cu_said=$(pwshpy_uv_self_update "$PWSHPY_UV"); then
+        _cu_rc=0
+    else
+        _cu_rc=$?
+    fi
+    _cu_after=$(pwshpy_uv_version "$PWSHPY_UV")
+    if pwshpy_version_at_least "$_cu_after" "$PWSHPY_MIN_UV" && pwshpy_uv_acceptable "$PWSHPY_UV"; then
+        printf '%s\n' "pwshpy: $_cu_why; uv self update brought it to $_cu_after" >&2
+        return 0
+    fi
+    if [ "$_cu_rc" -ne 0 ]; then
+        _cu_outcome="uv self update failed (exit code $_cu_rc${_cu_said:+: $_cu_said})"
+    elif [ -n "$_cu_after" ]; then
+        _cu_outcome="uv self update left it at $_cu_after"
+    else
+        _cu_outcome="uv self update left it naming no version this runner can read"
+    fi
+    printf '%s\n' "pwshpy: $_cu_why; $_cu_outcome; installing a current uv" >&2
+    _iu_announcement="installing a current uv for the current user from https://astral.sh/uv (this script"
+    _iu_announcement="$_iu_announcement runs with uv $PWSHPY_MIN_UV or later) ..."
+    pwshpy_install_uv
+    if ! PWSHPY_UV="$(pwshpy_find_uv "$PWSHPY_MIN_UV")"; then
+        pwshpy_die "$_cu_why, and no uv $PWSHPY_MIN_UV or later was found after installing one: $_cu_remedy" 127
+    fi
 }
 
 # Prints the directories of the PATH "$1" that a root run lets uv see, colon-joined, and names each
@@ -579,6 +699,11 @@ pwshpy_trusted_path() {
         set +f
         _tp_why=$(pwshpy_uv_distrust "${_tp_dir:-.}/.")
         if [ -n "$_tp_why" ]; then
+            # An absolute directory that does not exist holds nothing uv could run, so it is left off
+            # without a line (an uninstalled program's PATH entry is common).
+            case $_tp_dir in
+                /*) [ -e "$_tp_dir" ] || [ -L "$_tp_dir" ] || continue ;;
+            esac
             _tp_why="$_tp_why (as root uv runs git and other tools only from directories no other account"
             printf '%s\n' "pwshpy: leaving ${_tp_dir:-.} off uv's PATH: $_tp_why can modify)" >&2
             continue
@@ -994,8 +1119,10 @@ pwshpy_installer_cleanup() {
     fi
 }
 
+# Installs uv with astral.sh's installer, first naming why on stderr: _iu_announcement when set (a uv
+# older than the packed minimum), else that no uv was found.
 pwshpy_install_uv() {
-    printf '%s\n' "uv was not found; installing it for the current user from https://astral.sh/uv ..." >&2
+    printf '%s\n' "${_iu_announcement:-uv was not found; installing it for the current user from https://astral.sh/uv ...}" >&2
     _iu_url=https://astral.sh/uv/install.sh
     _iu_home=$(pwshpy_uv_home)
     # As root the download and the installer run with nothing of the caller's environment, which sudo -E
@@ -1079,6 +1206,11 @@ pwshpy_write_manifest() {
         printf 'elevate    : %s\n' "yes (relaunches itself under sudo first)"
     else
         printf 'elevate    : %s\n' "no (only with --pwshpy-elevate)"
+    fi
+    if [ -n "$PWSHPY_MIN_UV" ]; then
+        printf 'min uv     : %s\n' "$PWSHPY_MIN_UV (an older uv found is updated or replaced first)"
+    else
+        printf 'min uv     : %s\n' "none (any uv found runs)"
     fi
     printf 'cache dir  : %s\n' "$PWSHPY_CACHE"
     printf 'files      :\n'
@@ -1282,13 +1414,19 @@ if [ -n "$PWSHPY_UV_PIN" ]; then
         fi
     fi
     PWSHPY_UV=$PWSHPY_UV_PIN
-elif ! PWSHPY_UV="$(pwshpy_find_uv)"; then
+elif PWSHPY_UV="$(pwshpy_find_uv)"; then
+    # A pin above is used as given; a found uv older than the packed minimum is brought up to it.
+    if [ -n "$PWSHPY_MIN_UV" ]; then
+        pwshpy_require_current_uv
+    fi
+else
     if [ "$PWSHPY_NO_INSTALL_UV" = "1" ]; then
         pwshpy_die "no usable uv was found and --pwshpy-no-install-uv was given. $PWSHPY_UV_HINT" 127
     fi
     pwshpy_install_uv
-    if ! PWSHPY_UV="$(pwshpy_find_uv)"; then
-        pwshpy_die "no usable uv was found after installation. $PWSHPY_UV_HINT" 127
+    if ! PWSHPY_UV="$(pwshpy_find_uv "$PWSHPY_MIN_UV")"; then
+        PWSHPY_UV_NEEDED=${PWSHPY_MIN_UV:+ (this script runs with uv $PWSHPY_MIN_UV or later)}
+        pwshpy_die "no usable uv was found after installation$PWSHPY_UV_NEEDED. $PWSHPY_UV_HINT" 127
     fi
 fi
 

@@ -364,7 +364,8 @@ everything.
 | *(no equivalent)*                              | `ps.unpack_script(source, dest)`                        | `pwshpy unpack OUT.ps1 -o DIR` |
 
 The output is one file carrying the entry and every local module it imports. It unpacks itself into
-a per-user cache, installs `uv` if the machine has none, runs the script, and exits with the
+a per-user cache, installs `uv` if the machine has none (or updates one older than the minimum uv
+version `--min-uv` recorded, by default the packing machine's), runs the script, and exits with the
 script's own exit code. Dependencies come from the entry's PEP 723 block or `--with`, so the target
 machine needs neither Python nor a venv.
 

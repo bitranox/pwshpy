@@ -25,6 +25,8 @@ from pwshpy.domain.packing import (
     extract_script_metadata,
     has_git_source,
     iter_import_candidates,
+    normalise_min_uv,
+    parse_uv_version,
     render_posix_runner,
     render_runner,
     render_shim,
@@ -35,13 +37,15 @@ _FULL_TEMPLATE = (
     "@@PWSHPY_PAYLOAD_B64@@|@@PWSHPY_PAYLOAD_SHA256@@|@@PWSHPY_ENTRY@@|"
     "@@PWSHPY_UV_ARGS@@|@@PWSHPY_FILE_HASHES@@|@@PWSHPY_SHIM@@|@@PWSHPY_ARGV_ENV@@|"
     "@@PWSHPY_CWD_ENV@@|@@PWSHPY_UV_ARGS_RELATIVE@@|@@PWSHPY_PYTHON_REQUEST@@|"
-    "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@|@@PWSHPY_ELEVATE@@"
+    "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@|@@PWSHPY_ELEVATE@@|"
+    "@@PWSHPY_MIN_UV@@"
 )
 
 _SH_TEMPLATE = (
     "@@PWSHPY_PAYLOAD_B64@@|@@PWSHPY_PAYLOAD_SHA256@@|@@PWSHPY_ENTRY@@|@@PWSHPY_UV_ARGS@@|@@PWSHPY_FILE_HASHES@@|"
     "@@PWSHPY_SHIM@@|@@PWSHPY_ARGV_ENV@@|@@PWSHPY_CWD_ENV@@|@@PWSHPY_UV_ARGS_ANCHORED@@|@@PWSHPY_PYTHON_REQUEST@@|"
-    "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@|@@PWSHPY_ELEVATE@@"
+    "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@|@@PWSHPY_ELEVATE@@|"
+    "@@PWSHPY_MIN_UV@@"
 )
 
 
@@ -175,6 +179,7 @@ def test_render_runner_substitutes_every_placeholder() -> None:
             uv_args=["--with", "rich"],
             file_hashes=[FileDigest("ff", "tool.py")],
             python_request=">=3.11",
+            min_uv="0.13.15",
         ),
     )
     assert "@@PWSHPY" not in rendered
@@ -194,6 +199,7 @@ def test_render_runner_substitutes_every_placeholder() -> None:
         "$false",
         "PWSHPY_PACK_CALLER",
         "$false",
+        "'0.13.15'",
     ]
 
 
@@ -207,6 +213,7 @@ def test_render_runner_substitutes_every_placeholder() -> None:
         "@@PWSHPY_GIT_SOURCE@@",
         "@@PWSHPY_CALLER_ENV@@",
         "@@PWSHPY_ELEVATE@@",
+        "@@PWSHPY_MIN_UV@@",
     ],
 )
 def test_render_runner_rejects_a_template_missing_a_placeholder(placeholder: str) -> None:
@@ -261,9 +268,11 @@ def test_render_posix_runner_substitutes_its_placeholders() -> None:
         git,
         caller,
         elevate,
+        min_uv,
     ) = rendered.split("|")
     assert caller == "PWSHPY_PACK_CALLER"
     assert elevate == "0"
+    assert min_uv == "''"
     assert shlex.split(request) == [">=3.11"]
     assert git == "'0'"
     assert [payload, sha, shim, argv_env, cwd_env, path_env, uv_path_env] == [
@@ -720,3 +729,36 @@ def test_both_runners_render_the_packed_elevation_default(elevate: bool) -> None
         "$true" if elevate else "$false"
     )
     assert render_posix_runner("@@PWSHPY_ELEVATE@@|" + _SH_TEMPLATE, content).split("|")[0] == ("1" if elevate else "0")
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("uv 0.13.15 (abc123 2026-12-10)\n", "0.13.15"),
+        ("uv 0.13.15+3\n", "0.13.15"),
+        ("uv 0.14.0-rc.1 (x86_64-unknown-linux-gnu)", "0.14.0"),
+        ("uv 0.010.007", "0.10.7"),
+        ("uv 0.13\n", ""),
+        ("uv 0.13.1234567890", ""),
+        ("warning: something\nuv 0.13.15", ""),
+        ("", ""),
+    ],
+)
+def test_parse_uv_version_takes_the_leading_three_numbers_of_the_first_line(output: str, expected: str) -> None:
+    """Only the X.Y.Z the first line starts with counts, as the runners read it; anything else is none."""
+    assert parse_uv_version(output) == expected
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("value", "expected"), [("0.13.15", "0.13.15"), ("1", "1.0.0"), ("2.5", "2.5.0")])
+def test_normalise_min_uv_pads_a_version_to_three_numbers(value: str, expected: str) -> None:
+    assert normalise_min_uv(value) == expected
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("value", ["", "v0.13.15", "0.13.15.1", "0.13.15; rm -rf /", "0..1", "1e3", "0.13.15-rc1"])
+def test_normalise_min_uv_refuses_anything_but_digits_and_dots(value: str) -> None:
+    """The value lands quoted in a runner, so only the X.Y.Z shape is let through."""
+    with pytest.raises(PackError, match=r"--min-uv takes a version such as 0\.13\.15"):
+        normalise_min_uv(value)

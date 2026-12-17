@@ -441,7 +441,11 @@ gives a POSIX-shell runner, anything else a `.ps1`), `--include PATH` (repeatabl
 import reveals), `--with PKG` (repeatable extra dependency), `--root DIR`, `--force`, `--elevate`
 (the runner relaunches itself elevated - UAC on Windows, `sudo` on POSIX - when started without
 admin rights, as its `-PwshPyElevate` / `--pwshpy-elevate` switch does; the manifest's `elevate`
-field reports it, and `unpack` reads it back). Third-party
+field reports it, and `unpack` reads it back), `--min-uv X.Y.Z|auto|none` (the oldest uv the runner
+runs the script with: an older one it finds gets `uv self update`, and when that does not bring it
+there the runner installs a current uv; `auto`, the default, records the version of the uv the packing
+machine runs, or none, with a warning on stderr, when it finds no uv; `none` records none; the
+manifest's `min_uv` field reports it). Third-party
 dependencies come from the entry's PEP 723 block or `--with`; they are never inferred from import
 names. The `.ps1` runs on Windows PowerShell 5.1 / pwsh 7; the `.sh` runs under any POSIX `/bin/sh`
 (dash, busybox ash, macOS `sh`, bash). Both pack and unpack are pure Python, so a `.sh` can be built
@@ -499,7 +503,7 @@ also writes one `ErrorName: message` line (or a `pwshpy: ...` line from a runner
 | 77 | an elevation was refused or declined (`ElevationDeclinedError`), with a `pwshpy: elevation declined` line on stderr; on POSIX also a sudo that caches no credential (`timestamp_timeout=0`) | `pwshpy --elevate`, `-PwshPyElevate`, `--pwshpy-elevate` |
 | 78 | a configuration problem (`EX_CONFIG`), with an `Error:` line naming it: the layered configuration cannot be loaded, a `LOG_*` variable lib_log_rich refuses, or `config-deploy` refuses the permission settings (a `[lib_layered_config.default_permissions]` value or `--set` it cannot use) and deploys nothing | `config`, `config-deploy`, `logdemo` |
 | 110 | a timeout (`OperationTimeoutError`, ETIMEDOUT): `exec --timeout`, a service start, stop or restart that did not settle, `get_windows_update --timeout`, `wait_process --timeout`, `resolve_dns_name --timeout`, a web request or download whose connect or read stalls past `--timeout`, a Linux local-account command whose shadow-utils commands together outlast 30 s | `exec`, `start_service`, `stop_service`, `restart_service`, `get_windows_update`, `wait_process`, `resolve_dns_name`, `invoke_web_request`, `invoke_rest_method`, `download_file`, `new_local_user`, `remove_local_user`, `enable_local_user`, `disable_local_user`, `new_local_group`, `remove_local_group`, `add_local_group_member`, `remove_local_group_member` (Linux) |
-| 127 | a missing or untrusted tool or directory: no `uv` and `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv`, no `uv` an elevated run can trust, a refused `-PwshPyUv` pin, a managed Python an elevated run cannot trust (`refusing the Python uv found at`), a pack cache an elevated run cannot trust (`refusing the cache directory`), a git older than 2.32 (or of no readable version) for an elevated `.ps1` or root `.sh` run of a script with a git source (`refusing git`), or no `sudo` for `-PwshPyElevate` / `--pwshpy-elevate` on POSIX | packed runners |
+| 127 | a missing or untrusted tool or directory: no `uv` and `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv`, no `uv` of the packed minimum version (after `uv self update` and uv's installer, or with `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv`), no `uv` an elevated run can trust, a refused `-PwshPyUv` pin, a managed Python an elevated run cannot trust (`refusing the Python uv found at`), a pack cache an elevated run cannot trust (`refusing the cache directory`), a git older than 2.32 (or of no readable version) for an elevated `.ps1` or root `.sh` run of a script with a git source (`refusing git`), or no `sudo` for `-PwshPyElevate` / `--pwshpy-elevate` on POSIX | packed runners |
 
 `config-deploy` exits 13 on every OS, Windows included, when it may not write a configuration file;
 its error line is followed by a hint that `--target app` and `--target host` may need elevation.

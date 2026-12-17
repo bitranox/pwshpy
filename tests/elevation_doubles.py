@@ -564,7 +564,8 @@ def write_recording_uv(directory: Path, record: Path) -> Path:
     test can read both what a runner passed, dropped and set. A ``uv python ...`` call (an elevated
     run resolving its interpreter) is recorded the same way into ``record`` with ``.python`` appended
     to its name, and ``uv python find`` prints the path of a stand-in ``python`` beside the double, so
-    the run that follows has one to name.
+    the run that follows has one to name. ``uv --version`` answers a version newer than any a pack
+    records and is not recorded: a runner packed with a minimum uv version asks it before the run.
 
     Example:
         >>> import tempfile
@@ -595,7 +596,8 @@ def write_recording_uv(directory: Path, record: Path) -> Path:
     python.chmod(0o755)
     double = directory / "uv"
     double.write_text(
-        f'#!/bin/sh\nrecord="{record}"\nif [ "$1" = python ]; then record="{record}.python"; fi\n'
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'uv 999.0.0 (recording double)'; exit 0; fi\n"
+        f'record="{record}"\nif [ "$1" = python ]; then record="{record}.python"; fi\n'
         f'for arg in "$@"; do printf \'%s\\n\' "$arg" >> "$record"; done\n{report}'
         f'if [ "$1 $2" = "python find" ]; then printf \'%s\\n\' "{python}"; fi\nexit 0\n',
         encoding="utf-8",

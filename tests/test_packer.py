@@ -830,3 +830,64 @@ def test_unpack_reports_whether_the_runner_elevates_by_default(
     )
     assert manifest.elevate is elevate
     assert unpack_script(manifest.output_path, tmp_path / "out").elevate is elevate
+
+
+def _stand_in_uv(directory: Path, answer: str) -> Path:
+    """An executable answering ``--version`` with ``answer`` (a .cmd on Windows, a shell script elsewhere)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        uv = directory / "uv.cmd"
+        uv.write_bytes(f"@echo off\r\necho {answer}\r\n".encode("ascii"))
+        return uv
+    uv = directory / "uv"
+    uv.write_text(f"#!/bin/sh\necho '{answer}'\n", encoding="utf-8")
+    uv.chmod(0o755)
+    return uv
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("fmt", [RunnerFormat.PS1, RunnerFormat.SH])
+def test_pack_records_the_packing_uvs_version_as_the_minimum_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: RunnerFormat
+) -> None:
+    """--min-uv auto (the default) takes the version of the uv named by UV (uv sets it for what it
+    runs), and unpack reads it back from the runner."""
+    monkeypatch.setenv("UV", str(_stand_in_uv(tmp_path / "bin", "uv 0.13.15+3 (abc123 2026-12-10)")))
+    entry = tmp_path / "app.py"
+    entry.write_text("print(1)\n")
+    manifest = pack_script(entry, options=PackOptions(format=fmt))
+    assert manifest.min_uv == "0.13.15"
+    assert unpack_script(Path(manifest.output_path), tmp_path / "out").min_uv == "0.13.15"
+
+
+@pytest.mark.os_agnostic
+def test_pack_records_no_minimum_when_no_uv_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no uv to ask (no UV, none on PATH) auto records none, and the runner then asks no version."""
+    monkeypatch.delenv("UV", raising=False)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    entry = tmp_path / "app.py"
+    entry.write_text("print(1)\n")
+    manifest = pack_script(entry)
+    assert manifest.min_uv == ""
+    assert "$PwshPyMinUv = ''" in Path(manifest.output_path).read_text(encoding="utf-8")
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("requested", "recorded"), [("0.9.30", "0.9.30"), ("1", "1.0.0"), ("none", "")])
+def test_pack_records_an_explicit_minimum_or_none(tmp_path: Path, requested: str, recorded: str) -> None:
+    entry = tmp_path / "app.py"
+    entry.write_text("print(1)\n")
+    manifest = pack_script(entry, options=PackOptions(min_uv=requested))
+    assert manifest.min_uv == recorded
+    assert unpack_script(Path(manifest.output_path), tmp_path / "out").min_uv == recorded
+
+
+@pytest.mark.os_agnostic
+def test_pack_refuses_a_malformed_minimum_before_writing_anything(tmp_path: Path) -> None:
+    entry = tmp_path / "app.py"
+    entry.write_text("print(1)\n")
+    with pytest.raises(PackError, match="--min-uv takes a version"):
+        pack_script(entry, options=PackOptions(min_uv="0.13.15'; rm"))
+    assert not (tmp_path / "app.ps1").exists()

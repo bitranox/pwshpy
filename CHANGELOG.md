@@ -6,6 +6,25 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- A packed runner used whatever uv it found, however old: a uv older than the Python the script needs
+  stopped with `No download found for request: cpython-...` (seen with a pip-installed uv left in an
+  old Python's `Scripts` directory). `pwshpy pack` now records a minimum uv version in the runner, and
+  the runner runs `uv self update` on an older uv it finds, naming the outcome on one stderr line;
+  when that does not bring it to the minimum it installs a current uv and runs the script with that
+  one, or stops with exit code 127 naming the version found, the minimum and the remedy. Both runners
+  (`.ps1` and `.sh`) do the same. A runner packed with `--min-uv none` behaves as before.
+- An elevated (or root) run no longer prints a `leaving <dir> off uv's PATH` line for a `PATH` entry
+  naming a directory that does not exist; a directory that exists and fails the trust rule still gets
+  its line.
+
+### Added
+
+- `pwshpy pack --min-uv X.Y.Z|auto|none` (`PackOptions(min_uv=...)`): the oldest uv the runner runs the
+  script with. `auto`, the default, takes the version of the uv the packing machine runs; with no uv
+  to ask it records none and says so on stderr. `-PwshPyInfo` / `--pwshpy-info` shows it as `min uv`.
+
 ## [1.19.0] - 2026-12-17
 
 ### Changed

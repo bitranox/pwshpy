@@ -25,6 +25,8 @@ Contents:
     * :func:`extract_script_metadata` - lift the entry's PEP 723 block onto the shim.
     * :func:`extract_requires_python` - the block's ``requires-python``, the request an elevated run makes.
     * :func:`has_git_source` - whether uv runs git for the script, which an elevated run checks.
+    * :func:`parse_uv_version` - the ``X.Y.Z`` a ``uv --version`` line names.
+    * :func:`normalise_min_uv` - a minimum uv version checked and written as ``X.Y.Z``.
     * :func:`render_shim` - the generated ``__main__`` shim for one entry.
     * :func:`render_runner` - substitute a payload into the runner template.
     * :func:`split_relative_requirement` - a ``--with`` path an elevated run re-anchors.
@@ -63,6 +65,13 @@ class PackOptions:
             picks ``.sh`` for a ``.sh`` destination, else a PowerShell ``.ps1``.
         elevate: Make the runner relaunch itself elevated (UAC on Windows, sudo on POSIX) when it is
             started without admin rights, as its ``-PwshPyElevate`` / ``--pwshpy-elevate`` switch asks.
+        min_uv: The oldest uv the runner runs the script with. :data:`MIN_UV_AUTO` (the default)
+            records the version of the uv the packing machine finds (the ``UV`` variable uv sets for
+            the programs it runs, else the first ``uv`` on ``PATH``), or none when there is no uv to
+            ask; :data:`MIN_UV_NONE` records none; any other value is a version (``0.13.15``, see
+            :func:`normalise_min_uv`). A runner with a minimum updates an older uv it finds
+            (``uv self update``) or installs a current one before running the script; one without a
+            minimum runs whatever uv it finds.
     """
 
     include: Sequence[str | Path] = ()
@@ -71,7 +80,22 @@ class PackOptions:
     force: bool = False
     format: RunnerFormat = RunnerFormat.AUTO
     elevate: bool = False
+    min_uv: str = "auto"
 
+
+#: :attr:`PackOptions.min_uv` asking for the version of the uv the packing machine finds.
+MIN_UV_AUTO = "auto"
+
+#: :attr:`PackOptions.min_uv` recording no minimum: the runner runs whatever uv it finds.
+MIN_UV_NONE = "none"
+
+#: A minimum uv version as :func:`normalise_min_uv` accepts it: one to three dot-separated numbers of
+#: at most nine digits each, so both runners compare the components as plain integers.
+_MIN_UV_SHAPE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,2}")
+
+#: The ``X.Y.Z`` that starts a ``uv --version`` line ("uv 0.13.15 (abc123 2026-12-10)", "uv 0.13.15+3",
+#: "uv 0.14.0-rc.1"); whatever follows the third number is ignored, as both runners ignore it.
+_UV_VERSION_LINE = re.compile(r"uv ([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(?![0-9])")
 
 #: The all-defaults options, shared as an immutable singleton so it can be a parameter default
 #: without a per-call construction (which the bugbear B008 rule flags).
@@ -97,6 +121,8 @@ class RunnerContent:
             elevated run of either runner refuses a git older than 2.32.
         elevate: The runner's elevation default (:attr:`PackOptions.elevate`): whether it relaunches
             itself elevated without being asked to.
+        min_uv: The oldest uv the runner runs the script with, as ``X.Y.Z`` (see
+            :func:`normalise_min_uv`); ``""`` for none: the runner then never asks uv's version.
     """
 
     payload_b64: str
@@ -107,6 +133,7 @@ class RunnerContent:
     python_request: str = ""
     has_git_source: bool = False
     elevate: bool = False
+    min_uv: str = ""
 
 
 class FileDigest(NamedTuple):
@@ -205,6 +232,7 @@ _PLACEHOLDERS = (
     "@@PWSHPY_GIT_SOURCE@@",
     "@@PWSHPY_CALLER_ENV@@",
     "@@PWSHPY_ELEVATE@@",
+    "@@PWSHPY_MIN_UV@@",
 )
 
 #: The entry name as plain text, for the runners' help comments. Optional (a template may or may not
@@ -238,6 +266,7 @@ _SH_PLACEHOLDERS = (
     "@@PWSHPY_GIT_SOURCE@@",
     "@@PWSHPY_CALLER_ENV@@",
     "@@PWSHPY_ELEVATE@@",
+    "@@PWSHPY_MIN_UV@@",
 )
 
 #: The variable the POSIX runner sets, for a root run, to the caller's directory with one trailing
@@ -718,6 +747,53 @@ def extract_requires_python(metadata: str) -> str:
     return ""
 
 
+def parse_uv_version(text: str) -> str:
+    """Return the ``X.Y.Z`` the first line of ``uv --version`` output names, or ``""``.
+
+    Only the leading three numbers count: a local build (``+3``), a pre-release (``-rc.1``) and the
+    commit and date in parentheses are ignored, as both runners ignore them when they compare.
+
+    Example:
+        >>> parse_uv_version("uv 0.13.15 (abc123 2026-12-10)\\n")
+        '0.13.15'
+        >>> parse_uv_version("uv 0.13.15+3"), parse_uv_version("uv 0.14.0-rc.1")
+        ('0.13.15', '0.14.0')
+        >>> parse_uv_version("warning: x\\nuv 0.13.15"), parse_uv_version("")
+        ('', '')
+    """
+    lines = text.splitlines()
+    found = _UV_VERSION_LINE.match(lines[0].strip()) if lines else None
+    if found is None:
+        return ""
+    return ".".join(str(int(part)) for part in found.groups())
+
+
+def normalise_min_uv(value: str) -> str:
+    """Return the minimum uv version ``value`` as ``X.Y.Z``, a missing minor or patch counted as 0.
+
+    The value is written into the runner, so only digits and dots are accepted, one to three numbers
+    of at most nine digits each (both runners compare them as plain integers).
+
+    Raises:
+        PackError: When ``value`` is not such a version.
+
+    Example:
+        >>> normalise_min_uv("0.13.15"), normalise_min_uv("1"), normalise_min_uv("0.007.1")
+        ('0.13.15', '1.0.0', '0.7.1')
+        >>> normalise_min_uv("0.13.15; rm")
+        Traceback (most recent call last):
+        ...
+        pwshpy.domain.errors.PackError: --min-uv takes a version such as 0.13.15 ...; got '0.13.15; rm'
+    """
+    if not _MIN_UV_SHAPE.fullmatch(value):
+        raise PackError(
+            f"--min-uv takes a version such as 0.13.15 (digits and dots only), or {MIN_UV_AUTO!r} or "
+            f"{MIN_UV_NONE!r}; got {value!r}"
+        )
+    parts = [str(int(part)) for part in value.split(".")]
+    return ".".join([*parts, "0", "0"][:3])
+
+
 def _requires_python_value(line: str) -> str:
     """The specifier set a ``requires-python`` line (stripped) assigns.
 
@@ -880,7 +956,7 @@ def render_runner(template: str, content: RunnerContent) -> str:
         >>> render_runner("|".join(_PLACEHOLDERS), content).split("|")  # doctest: +NORMALIZE_WHITESPACE
         ['Ym9keQ==', 'ab12', "'t.py'", "'--with','rich'", 'ff *t.py', '__pwshpy_pack_main__.py',
          'PWSHPY_PACK_ARGV', 'PWSHPY_PACK_CWD', "'',''", "''", 'PWSHPY_PACK_PATH', 'PWSHPY_PACK_UV_PATH',
-         '$false', 'PWSHPY_PACK_CALLER', '$false']
+         '$false', 'PWSHPY_PACK_CALLER', '$false', "''"]
     """
     missing = [token for token in _PLACEHOLDERS if token not in template]
     if missing:
@@ -910,6 +986,7 @@ def render_runner(template: str, content: RunnerContent) -> str:
             "@@PWSHPY_GIT_SOURCE@@": "$true" if content.has_git_source else "$false",
             "@@PWSHPY_CALLER_ENV@@": CALLER_ENV_VAR,
             "@@PWSHPY_ELEVATE@@": "$true" if content.elevate else "$false",
+            "@@PWSHPY_MIN_UV@@": _powershell_literal(content.min_uv),
         },
     )
 
@@ -1045,6 +1122,7 @@ def render_posix_runner(template: str, content: RunnerContent) -> str:
             "@@PWSHPY_CALLER_ENV@@": CALLER_ENV_VAR,
             # Bare, as the runner's own default was before the placeholder: a constant needs no quoting.
             "@@PWSHPY_ELEVATE@@": "1" if content.elevate else "0",
+            "@@PWSHPY_MIN_UV@@": _posix_shell_word(content.min_uv),
         },
     )
 
@@ -1181,6 +1259,8 @@ __all__ = [
     "CALLER_ENV_VAR",
     "CWD_ENV_VAR",
     "DEFAULT_PACK_OPTIONS",
+    "MIN_UV_AUTO",
+    "MIN_UV_NONE",
     "PATH_ENV_VAR",
     "FileDigest",
     "PackOptions",
@@ -1197,6 +1277,8 @@ __all__ = [
     "extract_script_metadata",
     "has_git_source",
     "iter_import_candidates",
+    "normalise_min_uv",
+    "parse_uv_version",
     "render_posix_runner",
     "render_runner",
     "render_shim",

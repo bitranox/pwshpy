@@ -359,7 +359,7 @@ ps.unpack_script("dist/tool.ps1", "src/")  # edit it and pack again - reads .ps1
 ```
 
 The how-to-pack choices live on one `PackOptions` value object (`include`, `with_packages`,
-`root`, `force`, `format`, `elevate`), so the call stays `pack_script(entry, dest, options=...)`
+`root`, `force`, `format`, `elevate`, `min_uv`), so the call stays `pack_script(entry, dest, options=...)`
 rather than a long keyword list. `format` is `RunnerFormat.AUTO` by default (pick from the `-o` extension - `.sh`
 gives a shell runner, anything else a `.ps1`); `RunnerFormat.PS1` / `RunnerFormat.SH` force it.
 
@@ -369,6 +369,8 @@ pwshpy pack tool.py -o dist/tool.sh         # a POSIX shell runner instead (auto
 pwshpy pack tool.py -o run --format sh      # force the shell runner for a name without a suffix
 pwshpy pack tool.py --include data.json     # for what import analysis cannot see
 pwshpy pack setup.py --elevate              # a runner that relaunches itself elevated (UAC / sudo)
+pwshpy pack tool.py --min-uv 0.13.15        # the oldest uv the runner runs the script with
+pwshpy pack tool.py --min-uv none           # any uv the runner finds runs the script
 pwshpy unpack dist/tool.sh -o src/          # restore the sources (format sniffed automatically)
 ```
 
@@ -400,15 +402,33 @@ script that imports third-party modules while declaring nothing at all gets a wa
 With that block, uv resolves the dependencies **and** fetches a matching interpreter on the target
 machine, so "no Python installed" is not a problem either.
 
+**A uv that is too old is updated first.** uv knows the Python releases that existed when it was
+built, so a uv older than the Python the script needs stops with `No download found for request:
+cpython-...`. `pack` therefore records a minimum uv version in the runner: by default the version of
+the uv that packing machine runs (the `UV` variable uv sets for the programs it runs, else the first
+`uv` on `PATH`), set it with `--min-uv X.Y.Z` (`PackOptions(min_uv="0.13.15")`; one or two numbers
+are padded with zeros), or record none with `--min-uv none`. When `pack` finds no uv to ask, it
+records none and says so on stderr. The runner compares the uv it found with that minimum number by
+number, reading the leading `X.Y.Z` of `uv --version` (a build suffix such as `+3` or `-rc.1` does
+not count). A uv that is older, or whose version it cannot read, gets one `uv self update` (a uv a
+package manager installed refuses it), and one `pwshpy: uv <version> at <path> is older than <min>,
+the oldest uv this script runs with; ...` line on stderr names the outcome. When that does not bring
+it to the minimum, the runner runs uv's installer, as when no uv is found, and runs the script with
+the first uv of the minimum or later the search then finds (in an elevated run also passing the trust
+rule below); without one the run stops with exit code 127, naming the version found, the minimum and
+the remedy. `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` rules out the update as well: an older uv
+then stops the run with 127. A uv at or above the minimum is used as found, and so is a
+`-PwshPyUv` / `--pwshpy-uv` path; a runner with no minimum never asks uv's version.
+
 On the recipient's side the artefact takes a few switches of its own; everything else is forwarded
 to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells the same switches
 `--pwshpy-...`:
 
 | `.ps1` switch        | `.sh` switch             | Effect                                                                                                                                                              |
 |----------------------|--------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `-PwshPyInfo`        | `--pwshpy-info`          | print the manifest (entry, payload hash, uv args, `git source`, `elevate`, cache dir, file list; both runners print the same seven fields) without running anything |
+| `-PwshPyInfo`        | `--pwshpy-info`          | print the manifest (entry, payload hash, uv args, `git source`, `elevate`, `min uv`, cache dir, file list; both runners print the same eight fields) without running anything |
 | `-PwshPyClean`       | `--pwshpy-clean`         | discard the cached extraction and unpack again                                                                                                                      |
-| `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv                                                                                                                         |
+| `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv, or updating one older than the packed minimum                                                                          |
 | `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                   |
 | `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                                            |
 | `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                        |
@@ -541,8 +561,10 @@ Details worth knowing:
   decided exactly as for the `uv` check above), the runner judges each directory of the caller's
   `PATH` by the same rule as a `uv` (on POSIX root alone; on Windows the trusted accounts listed
   above) and starts uv on the ones that pass, in their order. Each directory left out is named on
-  stderr with a `pwshpy: leaving <dir> off uv's PATH: <reason> (...)` line. A relative entry names
-  the working directory and is left out like any untrusted one. In a `.sh` run a leading or inner
+  stderr with a `pwshpy: leaving <dir> off uv's PATH: <reason> (...)` line, except an absolute entry
+  naming nothing that exists (an uninstalled program's directory), which holds nothing uv could run
+  and is left off without a line. A relative entry names the working directory and is left out like
+  any untrusted one. In a `.sh` run a leading or inner
   empty entry is named and left out the same way; a trailing one is dropped by the shell's field
   splitting without a line, and is left off all the same. The `.ps1` drops every empty entry
   silently (a trailing `;` is common on Windows). A root run judges the `PATH` while its own helpers

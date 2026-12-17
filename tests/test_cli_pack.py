@@ -207,3 +207,47 @@ def test_pack_elevate_flag_reaches_the_runner_and_the_manifest(
         ("sh", True): "PWSHPY_PACKED_ELEVATE=1",
     }[runner_format, elevate]
     assert target.read_text(encoding="utf-8").splitlines().count(line) == 1
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("value", "recorded"), [("0.13.15", "0.13.15"), ("none", "")])
+def test_pack_min_uv_option_reaches_the_manifest(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices], tmp_path: Path, value: str, recorded: str
+) -> None:
+    entry = _project(tmp_path)
+    result = cli_runner.invoke(cli, ["pack", str(entry), "--min-uv", value, "--json"], obj=production_factory)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)[0]["min_uv"] == recorded
+    assert "no minimum uv version" not in result.stderr
+
+
+@pytest.mark.os_agnostic
+def test_pack_min_uv_option_refuses_a_malformed_value(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices], tmp_path: Path
+) -> None:
+    entry = _project(tmp_path)
+    result = cli_runner.invoke(cli, ["pack", str(entry), "--min-uv", "latest"], obj=production_factory)
+    assert result.exit_code != 0
+    # The test runner hands the error back unprinted; the CLI's own handler renders it.
+    assert "--min-uv takes a version such as 0.13.15" in str(result.exception)
+    assert not (tmp_path / "app.ps1").exists()
+
+
+@pytest.mark.os_agnostic
+def test_pack_warns_when_auto_finds_no_uv(
+    cli_runner: CliRunner,
+    production_factory: Callable[[], AppServices],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """auto with no uv to ask records no minimum and says so on stderr, naming the remedy."""
+    monkeypatch.delenv("UV", raising=False)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    entry = _project(tmp_path)
+    result = cli_runner.invoke(cli, ["pack", str(entry), "--json"], obj=production_factory)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)[0]["min_uv"] == ""
+    assert "records no minimum uv version" in result.stderr
+    assert "--min-uv X.Y.Z" in result.stderr

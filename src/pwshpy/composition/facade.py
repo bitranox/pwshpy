@@ -2091,7 +2091,7 @@ class Ps:
             dest: The runner to write; None writes ``<entry>.ps1`` beside the entry, or
                 ``<entry>.sh`` when ``options.format`` is :attr:`RunnerFormat.SH`.
             options: How to pack (:class:`PackOptions`: ``include``, ``with_packages``,
-                ``root``, ``force``, ``format``, ``elevate``).
+                ``root``, ``force``, ``format``, ``elevate``, ``min_uv``).
 
         Returns:
             The :class:`PackedScript` manifest of what was written.

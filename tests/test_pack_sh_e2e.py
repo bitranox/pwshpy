@@ -2819,10 +2819,11 @@ _UV_PATH_ROWS: list[tuple[str, list[str], list[str], list[tuple[str, str]]]] = [
         "space-missing",
         ["<missing space>", "{uv}"],
         ["{uv}"],
-        [("<missing space>", "its directory <missing space> cannot be inspected")],
+        [],
     ),
-    # Never expanded: "/usr/bi*" names no directory, though /usr/bin matches it as a pattern.
-    ("glob", ["/usr/bi*", "{uv}"], ["{uv}"], [("/usr/bi*", "its directory /usr/bi* cannot be inspected")]),
+    # Never expanded: "/usr/bi*" names no directory, though /usr/bin matches it as a pattern; as a
+    # directory that does not exist it is left off without a line.
+    ("glob", ["/usr/bi*", "{uv}"], ["{uv}"], []),
     ("newline-trusted", ["<trusted newline>", "{uv}"], ["<trusted newline>", "{uv}"], []),
     (
         "newline-open",
@@ -2908,8 +2909,9 @@ def test_as_root_uv_runs_on_exactly_the_trusted_path_entries(
 ) -> None:
     """[107]: a root run hands uv exactly the caller's PATH entries no other account can modify, in the
     caller's order and spelling. A leading or inner empty entry (the working directory) is named as "."
-    and left off; a trailing one is dropped without a line (sh field splitting ends there); a relative,
-    missing, untrusted or glob-like entry is named and left off, the glob never expanded; a symlink is
+    and left off; a trailing one is dropped without a line (sh field splitting ends there); a relative or
+    untrusted entry is named and left off; a missing one (a glob-like entry included, never expanded) is
+    left off without a line; a symlink is
     judged at its target; a space or a newline in a trusted directory's name keeps it."""
     _needs_managed_python()
     runner, uv = _python_runner(tmp_path, as_root=True, source=_ENTRY_REPORTING_PATH, entry_name="report_path.py")
@@ -3262,3 +3264,229 @@ def test_as_root_a_relative_pack_cache_is_judged_where_it_lies(tmp_path: Path, s
         os.umask(saved)
     assert _CACHE_REFUSAL not in result.stderr, result.stderr
     assert (work / "rel-cache" / key / "mark.py").is_file(), result.stdout + result.stderr
+
+
+# --- a found uv older than the packed minimum is updated or replaced ------------------------------
+
+#: The minimum the tests below pack with: newer than any real uv, older than a stand-in's update.
+_MIN_UV = "50.0.0"
+#: The version a stand-in reports after its update, and the one a fresh install reports.
+_CURRENT_UV = "99.0.0"
+#: The version every old stand-in reports.
+_OLD_UV = "0.1.0"
+#: What a uv a package manager installed says to `uv self update` (its exit code is 2).
+_SELF_UPDATE_REFUSED = "error: uv was installed through an external package manager and cannot update itself"
+
+
+def _versioned_uv(directory: Path, *, version: str, updates_to: str | None = None) -> tuple[Path, Path]:
+    """A stand-in uv in ``directory`` and the file it records the first argument of every call into.
+
+    ``--version`` answers ``uv <version> (stand-in)``, after a successful ``self update`` the
+    ``updates_to`` version. ``self update`` succeeds only when ``updates_to`` is given; otherwise it
+    fails as a uv a package manager installed does (exit 2, :data:`_SELF_UPDATE_REFUSED`). Every other
+    call, the run among them, is only recorded and exits 0, so which uv ran the script is read off its
+    record.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    record = directory / "calls.txt"
+    updated = directory / "updated"
+    if updates_to is None:
+        update = f"  echo '{_SELF_UPDATE_REFUSED}' >&2\n  exit 2\n"
+    else:
+        update = f"  : > '{updated}'\n  echo 'success: Upgraded uv from v{version} to v{updates_to}' >&2\n  exit 0\n"
+    answer = f"if [ -f '{updated}' ]; then echo 'uv {updates_to} (stand-in)'; else echo 'uv {version} (stand-in)'; fi"
+    uv = directory / "uv"
+    uv.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$1\" >> '{record}'\n"
+        f'if [ "$1" = --version ]; then\n  {answer}\n  exit 0\nfi\n'
+        f'if [ "$1 $2" = "self update" ]; then\n{update}fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    uv.chmod(0o755)
+    return uv, record
+
+
+def _calls(record: Path) -> list[str]:
+    """The first argument of every call to a stand-in from :func:`_versioned_uv`; none when never called."""
+    return record.read_text(encoding="utf-8").split() if record.exists() else []
+
+
+def _min_uv_runner(tmp_path: Path, *, min_uv: str, installs: Path | None) -> Path:
+    """A .sh runner recording ``min_uv``, no system-wide uv to find, and a local installer stand-in a curl
+    double serves: it writes ``installer-ran`` into ``tmp_path`` and copies ``installs`` (when given) to
+    ``$HOME/.local/bin/uv``, where uv's own installer puts uv. Nothing reaches the network."""
+    entry = tmp_path / "app.py"
+    entry.write_text("print('never run: uv is a stand-in')\n")
+    runner = _pack_sh(entry, tmp_path / "app.sh", min_uv=min_uv)
+    text = runner.read_text(encoding="utf-8")
+    assert text.count(str(_SYSTEM_WIDE_UV)) == 1
+    runner.write_text(text.replace(str(_SYSTEM_WIDE_UV), str(tmp_path / "no-system-uv")), encoding="utf-8")
+    installer = tmp_path / "local-uv-install.sh"
+    script = f": > '{tmp_path / 'installer-ran'}'\n"
+    if installs is not None:
+        script += f'mkdir -p "$HOME/.local/bin"\ncp -p "{installs}" "$HOME/.local/bin/uv"\n'
+    installer.write_text(script, encoding="utf-8")
+    _with_local_uv_installer(runner, installer)
+    return runner
+
+
+def _installer_ran(tmp_path: Path) -> bool:
+    return (tmp_path / "installer-ran").exists()
+
+
+def _min_uv_run(
+    shell: list[str], tmp_path: Path, runner: Path, *path_first: Path, install: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Run ``runner`` with ``path_first`` and the system directories as the whole PATH, in a barren HOME
+    that holds no uv (the fixed install locations are below it)."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    environment = {
+        **_start_environment(),
+        "PATH": os.pathsep.join([*map(str, path_first), "/usr/bin", "/bin"]),
+        "HOME": str(home),
+        "XDG_BIN_HOME": str(home / "xdgbin"),
+        "CARGO_HOME": str(home / "cargo"),
+        "PWSHPY_PACK_CACHE": str(tmp_path / "cache"),
+        "UV_PYTHON_DOWNLOADS": "never",
+        "UV_CACHE_DIR": str(session_uv_cache()),
+    }
+    arguments = [] if install else ["--pwshpy-no-install-uv"]
+    return _run_in(shell, runner, *arguments, env=environment, cwd=_work_dir(tmp_path))
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_a_uv_older_than_the_packed_minimum_is_self_updated_and_runs_the_script(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """The field case: a uv released before the Python the script needs knows no download of it. A file
+    packed with a minimum runs `uv self update` on an older uv it finds, says so on one line, and runs
+    the script with it once it reports the minimum or later; nothing is installed."""
+    uv, record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV, updates_to=_CURRENT_UV)
+    runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=None)
+    result = _min_uv_run(shell, tmp_path, runner, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    notice = (
+        f"pwshpy: uv {_OLD_UV} at {uv} is older than {_MIN_UV}, the oldest uv this script runs with; "
+        f"uv self update brought it to {_CURRENT_UV}"
+    )
+    assert notice in result.stderr.splitlines(), result.stderr
+    assert "self" in _calls(record), _calls(record)
+    assert "run" in _calls(record), _calls(record)
+    assert not _installer_ran(tmp_path), "the runner ran uv's installer"
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_a_uv_its_self_update_cannot_bring_up_is_replaced_by_a_fresh_install(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """A uv that refuses `uv self update` (installed by a package manager) and stays old: one line names
+    the failure, uv's installer runs, and the uv it installed runs the script, never the old one."""
+    old, old_record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV)
+    fresh, fresh_record = _versioned_uv(tmp_path / "staged-bin", version=_CURRENT_UV)
+    runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=fresh)
+    result = _min_uv_run(shell, tmp_path, runner, old.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    notice = (
+        f"pwshpy: uv {_OLD_UV} at {old} is older than {_MIN_UV}, the oldest uv this script runs with; "
+        f"uv self update failed (exit code 2: {_SELF_UPDATE_REFUSED}); installing a current uv"
+    )
+    assert notice in result.stderr.splitlines(), result.stderr
+    assert "installing a current uv for the current user from https://astral.sh/uv" in result.stderr, result.stderr
+    assert _installer_ran(tmp_path), "the runner never ran uv's installer"
+    assert "self" in _calls(old_record), _calls(old_record)
+    assert "run" not in _calls(old_record), _calls(old_record)
+    assert "run" in _calls(fresh_record), _calls(fresh_record)
+
+
+def test_a_fresh_install_still_older_than_the_minimum_stops_the_run(tmp_path: Path) -> None:
+    """When the uv the installer brings is older than the minimum too, the run stops with 127 naming the
+    found version, the minimum and the remedy, and no uv runs the script."""
+    old, old_record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV)
+    stale, stale_record = _versioned_uv(tmp_path / "staged-bin", version="1.0.0")
+    runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=stale)
+    result = _min_uv_run(["sh"], tmp_path, runner, old.parent)
+    assert result.returncode == 127, result.stdout + result.stderr
+    # pwshpy_die prefixes every fatal line of the .sh runner with "pwshpy pack: ".
+    failure = (
+        f"pwshpy pack: uv {_OLD_UV} at {old} is older than {_MIN_UV}, the oldest uv this script runs with, and no uv "
+        f"{_MIN_UV} or later was found after installing one: update it (uv self update) or install a current uv "
+        "from https://astral.sh/uv"
+    )
+    assert failure in result.stderr.splitlines(), result.stderr
+    assert "run" not in _calls(old_record) and "run" not in _calls(stale_record)
+
+
+def test_with_a_minimum_and_no_uv_found_the_installed_uv_runs_the_script(tmp_path: Path) -> None:
+    """No uv anywhere: the installer runs as before, announced as before, and the uv it installed runs."""
+    fresh, fresh_record = _versioned_uv(tmp_path / "staged-bin", version=_CURRENT_UV)
+    runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=fresh)
+    result = _min_uv_run(["sh"], tmp_path, runner)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "uv was not found; installing it for the current user from https://astral.sh/uv" in result.stderr
+    assert "self" not in _calls(fresh_record), _calls(fresh_record)
+    assert "run" in _calls(fresh_record), _calls(fresh_record)
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_without_a_packed_minimum_an_old_uv_runs_as_found(tmp_path: Path, shell_id: str, shell: list[str]) -> None:
+    """A file packed with `--min-uv none` behaves as every runner did before the minimum: the uv found
+    runs the script, its version is never asked and it is never updated."""
+    uv, record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV, updates_to=_CURRENT_UV)
+    runner = _min_uv_runner(tmp_path, min_uv="none", installs=None)
+    result = _min_uv_run(shell, tmp_path, runner, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _calls(record) == ["run"], _calls(record)
+    assert "pwshpy: " not in result.stderr, result.stderr
+    assert not _installer_ran(tmp_path)
+
+
+def test_no_install_uv_refuses_an_old_uv_without_updating_it(tmp_path: Path) -> None:
+    """--pwshpy-no-install-uv also rules out `uv self update`: an old uv stops the run with 127, untouched."""
+    uv, record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV, updates_to=_CURRENT_UV)
+    runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=None)
+    result = _min_uv_run(["sh"], tmp_path, runner, uv.parent, install=False)
+    assert result.returncode == 127, result.stdout + result.stderr
+    failure = (
+        f"pwshpy pack: uv {_OLD_UV} at {uv} is older than {_MIN_UV}, the oldest uv this script runs with, and "
+        "--pwshpy-no-install-uv was given: update it (uv self update) or install a current uv from "
+        "https://astral.sh/uv"
+    )
+    assert failure in result.stderr.splitlines(), result.stderr
+    assert _calls(record) == ["--version"], _calls(record)
+
+
+@pytest.mark.parametrize("min_uv", ["0.13.15", "none"], ids=["minimum", "none"])
+def test_info_names_the_packed_minimum_uv(tmp_path: Path, min_uv: str) -> None:
+    """--pwshpy-info shows the minimum the pack recorded, or that there is none."""
+    entry = tmp_path / "app.py"
+    entry.write_text("print('hi')\n")
+    runner = _pack_sh(entry, tmp_path / "app.sh", min_uv=min_uv)
+    result = _run(["sh"], runner, "--pwshpy-info", env=_env(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = {
+        "0.13.15": "min uv     : 0.13.15 (an older uv found is updated or replaced first)",
+        "none": "min uv     : none (any uv found runs)",
+    }[min_uv]
+    assert expected in result.stdout.splitlines(), result.stdout
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_as_root_a_missing_path_directory_is_left_off_uvs_path_silently(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """A PATH entry naming a directory that does not exist (an uninstalled program's) holds nothing uv
+    could run: a root run leaves it off without a line, while a directory other accounts can modify
+    still gets its line."""
+    _needs_managed_python()
+    missing = tmp_path / "uninstalled" / "bin"
+    planted = _planted_uv(tmp_path).parent
+    runner, uv = _python_runner(tmp_path, as_root=True)
+    environment = _trust_env(tmp_path, missing, planted, uv.parent)
+    result = _run_in(shell, runner, "--pwshpy-no-install-uv", env=environment, cwd=_work_dir(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"pwshpy: leaving {missing} off uv's PATH" not in result.stderr, result.stderr
+    assert f"pwshpy: leaving {planted} off uv's PATH: " in result.stderr, result.stderr

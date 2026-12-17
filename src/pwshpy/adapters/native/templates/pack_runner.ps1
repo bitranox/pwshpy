@@ -7,7 +7,9 @@
     This file carries '@@PWSHPY_ENTRY_NAME@@' and every local module it imports as a base64 zip.
     Running it unpacks them into a per-user cache, installs `uv` if this machine has none,
     runs the script, and exits with the script's own exit code. Nothing needs to be
-    installed first, not even Python.
+    installed first, not even Python. A file packed with a minimum uv version (-PwshPyInfo
+    names it) first updates an older uv it finds (`uv self update`), or installs a current one
+    when that does not bring it to the minimum.
 
     Look inside without running any of it:
 
@@ -27,7 +29,8 @@
         -PwshPyHelp         show this help and exit
         -PwshPyInfo         show the payload manifest and exit
         -PwshPyClean        discard the cached extraction and unpack again
-        -PwshPyNoInstallUv  fail with exit code 127 rather than installing uv
+        -PwshPyNoInstallUv  fail with exit code 127 rather than installing uv, or updating
+                            one older than the minimum this file was packed with
         -PwshPyElevate      relaunch elevated first (UAC on Windows, sudo on POSIX);
                             exit code 77 if the elevation is refused. A file packed
                             with `pwshpy pack --elevate` does this without the switch
@@ -124,6 +127,11 @@ $PwshPyCallerVariables = @('HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DAT
 $PwshPyUvArgsRelative = @(@@PWSHPY_UV_ARGS_RELATIVE@@)
 # The packed script's requires-python ('' for none): the request an elevated run hands `uv python find`.
 $PwshPyPythonRequest = @@PWSHPY_PYTHON_REQUEST@@
+# The oldest uv this file runs the script with, X.Y.Z ('' for none; `pwshpy pack --min-uv`, by default the
+# version of the uv that packed it). A uv that knows no download of the Python the script needs fails
+# with "No download found for request", so an older uv found is updated or replaced first
+# (Resolve-PwshPyCurrentUv). With none recorded, uv's version is never asked.
+$PwshPyMinUv = @@PWSHPY_MIN_UV@@
 # $true when the packed script has a git source (pack-time detection, which errs towards $true): an
 # elevated run then refuses a git older than 2.32 ([156]).
 $PwshPyGitSource = @@PWSHPY_GIT_SOURCE@@
@@ -764,12 +772,32 @@ function Get-PwshPyTrustedPath {
             $why = "$directory cannot be judged ($($_.Exception.Message))"
         }
         if ($why) {
-            Write-PwshPyNotice "pwshpy: leaving $directory off uv's PATH: $why (an elevated run lets uv run git and other tools only from directories no other account can modify)"
+            # A directory that does not exist holds nothing uv could run, so it is left off without a
+            # line (an uninstalled program's PATH entry is common). Asked only of a local absolute path
+            # once the walk refused it: a share is refused before anything is read from it.
+            if (-not (Test-PwshPyMissingDirectory -Path $directory)) {
+                Write-PwshPyNotice "pwshpy: leaving $directory off uv's PATH: $why (an elevated run lets uv run git and other tools only from directories no other account can modify)"
+            }
             continue
         }
         $kept.Add($directory)
     }
     return ($kept -join [IO.Path]::PathSeparator)
+}
+
+function Test-PwshPyMissingDirectory {
+    param([string] $Path)
+
+    # Whether the PATH entry $Path is a local absolute path (a drive path on Windows, one starting with
+    # / on POSIX) naming nothing that exists. A relative entry, a share and anything that cannot be
+    # asked answer $false, so they keep their line.
+    $local = if ($PwshPyOnWindows) { $Path -match '^[A-Za-z]:[\\/]' } else { $Path.StartsWith('/') }
+    if (-not $local) { return $false }
+    try {
+        return -not ([IO.Directory]::Exists($Path) -or [IO.File]::Exists($Path))
+    } catch {
+        return $false
+    }
 }
 
 function Get-PwshPyGitCandidate {
@@ -976,11 +1004,12 @@ function Get-PwshPyUvLocation {
 }
 
 function Get-PwshPyUvPath {
-    param([bool] $Elevated)
+    param([bool] $Elevated, [string] $Minimum = '')
 
     # Not elevated: the first uv on PATH, then the fixed install locations. Elevated: EVERY uv on
     # PATH in order, then the fixed locations, the first that passes the trust rule - a planted uv
-    # early on PATH must not hide a trusted one later on it.
+    # early on PATH must not hide a trusted one later on it. With a $Minimum (X.Y.Z), after a fresh
+    # install, the first such uv that is that version or later (Test-PwshPyUvChoice).
     if ($Elevated -and -not $PwshPyOnWindows) {
         # A root run executes its helpers from the fixed PATH, so the caller's PATH is walked by
         # hand: every directory it names is a candidate, judged like any other.
@@ -990,22 +1019,152 @@ function Get-PwshPyUvPath {
             # Exact lookups only: Get-Command would read '[', '*' and '?' in a PATH entry as wildcards.
             if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
             if (-not (Test-PwshPyExecutable -Path $candidate)) { continue }
-            if (Test-PwshPyUvAcceptable -Candidate $candidate) { return $candidate }
+            if (Test-PwshPyUvChoice -Candidate $candidate -Elevated $Elevated -Minimum $Minimum) { return $candidate }
         }
         $found = @()
     } else {
         $found = @(Get-Command uv -CommandType Application -ErrorAction SilentlyContinue)
     }
     foreach ($hit in $found) {
-        if (-not $Elevated) { return $hit.Source }
-        if (Test-PwshPyUvAcceptable -Candidate $hit.Source) { return $hit.Source }
+        if (Test-PwshPyUvChoice -Candidate $hit.Source -Elevated $Elevated -Minimum $Minimum) { return $hit.Source }
     }
     foreach ($candidate in (Get-PwshPyUvLocation)) {
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
-        if (-not $Elevated) { return $candidate }
-        if (Test-PwshPyUvAcceptable -Candidate $candidate) { return $candidate }
+        if (Test-PwshPyUvChoice -Candidate $candidate -Elevated $Elevated -Minimum $Minimum) { return $candidate }
     }
     return $null
+}
+
+function Test-PwshPyUvChoice {
+    param([string] $Candidate, [bool] $Elevated, [string] $Minimum)
+
+    # Whether Get-PwshPyUvPath takes the uv at $Candidate: elevated only one that passes the trust rule
+    # (judged before it is ever run), and with a $Minimum only one whose version is that or later.
+    if ($Elevated -and -not (Test-PwshPyUvAcceptable -Candidate $Candidate)) { return $false }
+    if (-not $Minimum) { return $true }
+    return (Test-PwshPyVersionAtLeast -Version (Get-PwshPyUvVersion -Uv $Candidate) -Minimum $Minimum)
+}
+
+function Get-PwshPyUvVersion {
+    param([string] $Uv)
+
+    # The X.Y.Z the first line of `$Uv --version` starts with ("uv 0.13.15 (abc123 2026-12-10)",
+    # "uv 0.13.15+3", "uv 0.14.0-rc.1": only the three numbers count, as pack records them), or '' when
+    # the call fails or names none. Its stderr is discarded rather than kept in a file: a file would need
+    # a writable TMPDIR, which every run without elevation would then depend on. Under 'Continue': with
+    # 'Stop', Windows PowerShell 5.1 stops at the first line a native program writes to a redirected
+    # stderr.
+    $call = [scriptblock]::Create((ConvertTo-PwshPyNativeCall -FilePath $Uv -ArgumentList @('--version')).ToString() + ' 2>$null')
+    $saved = $ErrorActionPreference
+    $first = ''
+    try {
+        $ErrorActionPreference = 'Continue'
+        $lines = @(. $call)
+        if ($LASTEXITCODE -eq 0 -and $lines.Count -gt 0) { $first = ([string]$lines[0]).Trim() }
+    } catch {
+        $first = ''
+    } finally {
+        $ErrorActionPreference = $saved
+    }
+    if (-not ($first -cmatch '^uv ([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(?![0-9])')) { return '' }
+    return ('{0}.{1}.{2}' -f [long]$Matches[1], [long]$Matches[2], [long]$Matches[3])
+}
+
+function Test-PwshPyVersionAtLeast {
+    param([string] $Version, [string] $Minimum)
+
+    # Whether the X.Y.Z $Version is the X.Y.Z $Minimum or later, number by number (each at most nine
+    # digits: pack and Get-PwshPyUvVersion write no other), so 0.13.15 is later than 0.9.30. '' never is.
+    if (-not $Version) { return $false }
+    $have = $Version.Split('.')
+    $need = $Minimum.Split('.')
+    for ($index = 0; $index -lt 3; $index++) {
+        if ([long]$have[$index] -gt [long]$need[$index]) { return $true }
+        if ([long]$have[$index] -lt [long]$need[$index]) { return $false }
+    }
+    return $true
+}
+
+function Invoke-PwshPyUvSelfUpdate {
+    param([string] $Uv)
+
+    # Runs `$Uv self update` and returns its exit code and the last line it printed (uv reports on
+    # stderr), its output kept from the console. Stderr is merged into the captured output rather than
+    # kept in a file, as in Get-PwshPyUvVersion. As root on POSIX with only the account's own home and
+    # the fixed PATH in its environment, under umask 022, as uv's installer (Install-PwshPyUv): sudo -E or
+    # env_keep hand the caller's variables over, and uv's updater reads its download-URL, proxy and
+    # certificate variables, so the caller would choose what replaces a uv root then runs. On Windows it
+    # runs in this process's environment, as the installer does.
+    if ($PwshPyRootPath) {
+        $homeValue = Get-PwshPyUvHome
+        if (-not $homeValue) { $homeValue = '/' }
+        $words = @('-i', "HOME=$homeValue", "PATH=$env:PATH", '/bin/sh', '-c', 'umask 022 && exec "$@"', 'sh', $Uv, 'self', 'update')
+        $native = ConvertTo-PwshPyNativeCall -FilePath 'env' -ArgumentList $words
+    } else {
+        $native = ConvertTo-PwshPyNativeCall -FilePath $Uv -ArgumentList @('self', 'update')
+    }
+    $call = [scriptblock]::Create($native.ToString() + ' 2>&1')
+    $saved = $ErrorActionPreference
+    $code = 1
+    $lines = @()
+    try {
+        $ErrorActionPreference = 'Continue'
+        $lines = @(. $call)
+        $code = $LASTEXITCODE
+    } catch {
+        $lines = @($_.Exception.Message)
+    } finally {
+        $ErrorActionPreference = $saved
+    }
+    $said = @($lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    $last = if ($said.Count -gt 0) { [string]$said[-1] } else { '' }
+    return @{ Code = $code; Line = $last }
+}
+
+function Resolve-PwshPyCurrentUv {
+    param([string] $Uv, [bool] $Elevated, [bool] $NoInstall)
+
+    # The uv to run the script with, for the uv $Uv the search found in a file packed with a minimum
+    # ($PwshPyMinUv): $Uv itself when it is that version or later. Otherwise `uv self update` runs once
+    # (a uv a package manager installed refuses it, a machine without internet fails it) and one notice
+    # line names the outcome; $Uv again when that brought it there (elevated: still passing the trust
+    # rule); else uv's installer (Install-PwshPyUv) and the first uv of that version or later the search
+    # then finds, or the run stops with 127. -PwshPyNoInstallUv stops it with 127 before either.
+    $version = Get-PwshPyUvVersion -Uv $Uv
+    if (Test-PwshPyVersionAtLeast -Version $version -Minimum $PwshPyMinUv) { return $Uv }
+    if ($version) {
+        $why = "uv $version at $Uv is older than $PwshPyMinUv, the oldest uv this script runs with"
+    } else {
+        $why = "the uv at $Uv names no version this runner can read, and this script runs with uv $PwshPyMinUv or later"
+    }
+    $remedy = 'update it (uv self update) or install a current uv from https://astral.sh/uv'
+    if ($NoInstall) {
+        Write-PwshPyFailure "pwshpy: $why, and -PwshPyNoInstallUv was given: $remedy"
+        exit 127
+    }
+    $update = Invoke-PwshPyUvSelfUpdate -Uv $Uv
+    $after = Get-PwshPyUvVersion -Uv $Uv
+    $current = Test-PwshPyVersionAtLeast -Version $after -Minimum $PwshPyMinUv
+    if ($current -and $Elevated) { $current = Test-PwshPyUvAcceptable -Candidate $Uv }
+    if ($current) {
+        Write-PwshPyNotice "pwshpy: $why; uv self update brought it to $after"
+        return $Uv
+    }
+    if ($update.Code -ne 0) {
+        $outcome = "uv self update failed (exit code $($update.Code)$(if ($update.Line) { ': ' + $update.Line }))"
+    } elseif ($after) {
+        $outcome = "uv self update left it at $after"
+    } else {
+        $outcome = 'uv self update left it naming no version this runner can read'
+    }
+    Write-PwshPyNotice "pwshpy: $why; $outcome; installing a current uv"
+    Install-PwshPyUv -Announcement "installing a current uv for the current user from https://astral.sh/uv (this script runs with uv $PwshPyMinUv or later) ..."
+    $fresh = Get-PwshPyUvPath -Elevated $Elevated -Minimum $PwshPyMinUv
+    if (-not $fresh) {
+        Write-PwshPyFailure "pwshpy: $why, and no uv $PwshPyMinUv or later was found after installing one: $remedy"
+        exit 127
+    }
+    return $fresh
 }
 
 function Get-PwshPyPosixUvInstaller {
@@ -1097,7 +1256,9 @@ function Clear-PwshPyUvInstaller {
 }
 
 function Install-PwshPyUv {
-    Write-Host 'uv was not found; installing it for the current user from https://astral.sh/uv ...'
+    param([string] $Announcement = 'uv was not found; installing it for the current user from https://astral.sh/uv ...')
+
+    Write-Host $Announcement
     if ($PwshPyOnWindows) {
         # Windows PowerShell 5.1 still defaults to TLS 1.0/1.1, which astral.sh refuses.
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -2285,6 +2446,11 @@ function Write-PwshPyManifest {
     } else {
         Write-Host 'elevate    : no (only with -PwshPyElevate)'
     }
+    if ($PwshPyMinUv) {
+        Write-Host "min uv     : $PwshPyMinUv (an older uv found is updated or replaced first)"
+    } else {
+        Write-Host 'min uv     : none (any uv found runs)'
+    }
     Write-Host "cache dir  : $CacheDir"
     Write-Host 'files      :'
     foreach ($line in ($PwshPyFileHashes -split "`n")) {
@@ -2450,6 +2616,10 @@ try {
             $PwshPyUv = $PwshPyUvPin
         } else {
             $PwshPyUv = Get-PwshPyUvPath -Elevated $PwshPyElevatedRun
+            # A pin above is used as given; a found uv older than the packed minimum is brought up to it.
+            if ($PwshPyUv -and $PwshPyMinUv) {
+                $PwshPyUv = Resolve-PwshPyCurrentUv -Uv $PwshPyUv -Elevated $PwshPyElevatedRun -NoInstall $PwshPyNoInstallUv
+            }
         }
         if (-not $PwshPyUv) {
             if ($PwshPyNoInstallUv) {
@@ -2468,13 +2638,14 @@ try {
             # account, SYSTEM and Administrators may change, so a fresh install passes the trust rule
             # (under SYSTEM that profile is admin-only).
             Install-PwshPyUv
-            $PwshPyUv = Get-PwshPyUvPath -Elevated $PwshPyElevatedRun
+            $PwshPyUv = Get-PwshPyUvPath -Elevated $PwshPyElevatedRun -Minimum $PwshPyMinUv
         }
         if (-not $PwshPyUv) {
+            $PwshPyUvNeeded = if ($PwshPyMinUv) { " (this script runs with uv $PwshPyMinUv or later)" } else { '' }
             if ($PwshPyElevatedRun) {
-                Write-PwshPyFailure "pwshpy: no uv this elevated run can trust was found after installation. $PwshPyUvHint"
+                Write-PwshPyFailure "pwshpy: no uv this elevated run can trust was found after installation$PwshPyUvNeeded. $PwshPyUvHint"
             } else {
-                Write-PwshPyFailure 'uv is still not on PATH after installation. Install it manually from https://astral.sh/uv'
+                Write-PwshPyFailure "uv is still not on PATH after installation$PwshPyUvNeeded. Install it manually from https://astral.sh/uv"
             }
             exit 127
         }

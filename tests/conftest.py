@@ -243,6 +243,25 @@ def deterministic_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COLUMNS", raising=False)
 
 
+#: A path no file is at: random per run, below the temporary directory, never created.
+_NO_UV_TO_ASK = Path(tempfile.gettempdir()) / f"pwshpy-no-uv-{uuid.uuid4().hex}"
+
+
+@pytest.fixture(autouse=True)
+def packs_record_no_minimum_uv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``--min-uv auto`` (the default) find no uv to ask, so a test's pack records no minimum.
+
+    A runner packed with a minimum runs ``uv self update`` on the uv it finds at every start. In this
+    suite that uv is the developer's or the CI runner's own, so every packed run would download and
+    replace it over the network, from many test workers at once, and its notice lines would land in
+    stderr every other test reads. ``auto`` asks the uv ``UV`` names before the one on ``PATH``, and a
+    path that cannot be started leaves no minimum, so ``UV`` points at a file that does not exist. The
+    runners themselves never read ``UV``. A test about the minimum packs with ``min_uv`` set or sets
+    ``UV`` itself, which replaces this value.
+    """
+    monkeypatch.setenv("UV", str(_NO_UV_TO_ASK))
+
+
 def _layer_config_file(target: str, redirected_root: Path) -> Path:
     """Return where ``target``'s ``config.toml`` lives under ``redirected_root``, its directory created.
 

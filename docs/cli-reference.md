@@ -442,8 +442,8 @@ import reveals), `--with PKG` (repeatable extra dependency), `--root DIR`, `--fo
 (the runner relaunches itself elevated - UAC on Windows, `sudo` on POSIX - when started without
 admin rights, as its `-PwshPyElevate` / `--pwshpy-elevate` switch does; the manifest's `elevate`
 field reports it, and `unpack` reads it back), `--min-uv X.Y.Z|auto|none` (the oldest uv the runner
-runs the script with: an older one it finds gets `uv self update`, and when that does not bring it
-there the runner installs a current uv; `auto`, the default, records the version of the uv the packing
+runs the script with: the uv it finds gets `uv self update` at every start, and when that leaves it
+older the runner installs a current uv; `auto`, the default, records the version of the uv the packing
 machine runs, or none, with a warning on stderr, when it finds no uv; `none` records none; the
 manifest's `min_uv` field reports it). Third-party
 dependencies come from the entry's PEP 723 block or `--with`; they are never inferred from import

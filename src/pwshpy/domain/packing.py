@@ -69,9 +69,9 @@ class PackOptions:
             records the version of the uv the packing machine finds (the ``UV`` variable uv sets for
             the programs it runs, else the first ``uv`` on ``PATH``), or none when there is no uv to
             ask; :data:`MIN_UV_NONE` records none; any other value is a version (``0.13.15``, see
-            :func:`normalise_min_uv`). A runner with a minimum updates an older uv it finds
-            (``uv self update``) or installs a current one before running the script; one without a
-            minimum runs whatever uv it finds.
+            :func:`normalise_min_uv`). A runner with a minimum runs ``uv self update`` on the uv it
+            finds at every start and installs a current one when that uv is still older; one without
+            a minimum runs whatever uv it finds and never updates it.
     """
 
     include: Sequence[str | Path] = ()

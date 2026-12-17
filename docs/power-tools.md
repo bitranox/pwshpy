@@ -402,7 +402,7 @@ script that imports third-party modules while declaring nothing at all gets a wa
 With that block, uv resolves the dependencies **and** fetches a matching interpreter on the target
 machine, so "no Python installed" is not a problem either.
 
-**A uv that is too old is updated first.** uv knows the Python releases that existed when it was
+**The uv found is updated at every start.** uv knows the Python releases that existed when it was
 built, so a uv older than the Python the script needs stops with `No download found for request:
 cpython-...`. `pack` therefore records a minimum uv version in the runner: by default the version of
 the uv that packing machine runs (the `UV` variable uv sets for the programs it runs, else the first
@@ -410,15 +410,21 @@ the uv that packing machine runs (the `UV` variable uv sets for the programs it 
 are padded with zeros), or record none with `--min-uv none`. When `pack` finds no uv to ask, it
 records none and says so on stderr. The runner compares the uv it found with that minimum number by
 number, reading the leading `X.Y.Z` of `uv --version` (a build suffix such as `+3` or `-rc.1` does
-not count). A uv that is older, or whose version it cannot read, gets one `uv self update` (a uv a
-package manager installed refuses it), and one `pwshpy: uv <version> at <path> is older than <min>,
-the oldest uv this script runs with; ...` line on stderr names the outcome. When that does not bring
-it to the minimum, the runner runs uv's installer, as when no uv is found, and runs the script with
-the first uv of the minimum or later the search then finds (in an elevated run also passing the trust
-rule below); without one the run stops with exit code 127, naming the version found, the minimum and
-the remedy. `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` rules out the update as well: an older uv
-then stops the run with 127. A uv at or above the minimum is used as found, and so is a
-`-PwshPyUv` / `--pwshpy-uv` path; a runner with no minimum never asks uv's version.
+not count). Before it compares, the runner runs `uv self update` once on the uv it found, at every
+start, so a uv that already meets the minimum still gets uv's fixes. That costs a network round trip
+per start; an update that changes nothing writes nothing, one that does writes `pwshpy: uv self
+update brought the uv at <path> from <old> to <new>`, and a failed one (a uv a package manager
+installed refuses it, a machine without internet fails it) writes `pwshpy: uv self update failed
+(...) for the uv at <path>; running it as uv <version>` when that uv still meets the minimum. A uv
+that is then older, or whose version it cannot read, gets one `pwshpy: uv <version> at <path> is
+older than <min>, the oldest uv this script runs with; ...` line, and the runner runs uv's installer,
+as when no uv is found, and runs the script with the first uv of the minimum or later the search
+then finds (in an elevated run also passing the trust rule below); without one the run stops with
+exit code 127, naming the version found, the minimum and the remedy. A uv the installer has just put
+there is not updated again. `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` changes nothing about
+uv: no update, a uv at or above the minimum runs, an older one stops the run with 127. A
+`-PwshPyUv` / `--pwshpy-uv` path is used as given; a runner with no minimum never asks uv's version
+and never updates it.
 
 On the recipient's side the artefact takes a few switches of its own; everything else is forwarded
 to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells the same switches
@@ -428,7 +434,7 @@ to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells 
 |----------------------|--------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `-PwshPyInfo`        | `--pwshpy-info`          | print the manifest (entry, payload hash, uv args, `git source`, `elevate`, `min uv`, cache dir, file list; both runners print the same eight fields) without running anything |
 | `-PwshPyClean`       | `--pwshpy-clean`         | discard the cached extraction and unpack again                                                                                                                      |
-| `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv, or updating one older than the packed minimum                                                                          |
+| `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv; never runs `uv self update` (an older uv fails too)                                                                    |
 | `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                   |
 | `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                                            |
 | `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                        |

@@ -975,8 +975,8 @@ class PackedScript(PSRecord):
     tells a caller that ``external_imports`` are declared somewhere rather than forgotten.
     ``elevate`` records whether the runner relaunches itself elevated (UAC on Windows, sudo on
     POSIX) without being asked to, as packed with ``pwshpy pack --elevate``. ``min_uv`` is the
-    oldest uv the runner runs the script with (``X.Y.Z``; ``""`` for none): it updates or replaces
-    an older uv it finds first.
+    oldest uv the runner runs the script with (``X.Y.Z``; ``""`` for none): it runs ``uv self
+    update`` on the uv it finds at every start and replaces one still older.
 
     Example:
         >>> m = PackedScript(output_path="tool.ps1", entry="tool.py", files=["tool.py"],

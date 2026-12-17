@@ -4,8 +4,8 @@
 # This file carries the Python script '@@PWSHPY_ENTRY_NAME@@' and its local modules as a base64 tar.
 # Running it unpacks them into a per-user cache, installs `uv` if this machine has none, runs the
 # script, and exits with the script's own exit code. Nothing needs to be installed first, not even
-# Python. A file packed with a minimum uv version (--pwshpy-info names it) first updates an older uv
-# it finds (`uv self update`), or installs a current one when that does not bring it to the minimum.
+# Python. A file packed with a minimum uv version (--pwshpy-info names it) runs `uv self update` on the
+# uv it finds at every start, and installs a current one when that uv is still older than the minimum.
 #
 # It is strict POSIX sh, so it runs the same under any /bin/sh (dash, busybox ash, macOS sh, bash)
 # and regardless of your login shell (zsh, fish, ...).
@@ -19,8 +19,8 @@
 #     --pwshpy-help          show this help and exit
 #     --pwshpy-info          show the payload manifest and exit
 #     --pwshpy-clean         discard the cached extraction and unpack again
-#     --pwshpy-no-install-uv fail instead of installing uv when it is missing, or updating one
-#                            older than the minimum this file was packed with
+#     --pwshpy-no-install-uv fail instead of installing uv when it is missing; never runs
+#                            `uv self update`, so a uv older than the packed minimum fails
 #     --pwshpy-elevate       relaunch under sudo first; exit 77 if sudo refuses. A file
 #                            packed with `pwshpy pack --elevate` does this without the
 #                            switch (--pwshpy-info shows "elevate : yes" then)
@@ -123,8 +123,8 @@ PWSHPY_ANCHOR=/
 PWSHPY_PYTHON_REQUEST=@@PWSHPY_PYTHON_REQUEST@@
 # The oldest uv this file runs the script with, X.Y.Z ('' for none; `pwshpy pack --min-uv`, by default
 # the version of the uv that packed it). A uv that knows no download of the Python the script needs
-# fails with "No download found for request", so an older uv found is updated or replaced first
-# (pwshpy_require_current_uv). With none recorded, uv's version is never asked.
+# fails with "No download found for request", so the uv found is self-updated at every start and
+# replaced when still older (pwshpy_require_current_uv). With none recorded, uv's version is never asked.
 PWSHPY_MIN_UV=@@PWSHPY_MIN_UV@@
 # 1 when the packed script has a git source (pack-time detection, which errs towards 1): a root run then
 # refuses a git older than 2.32.
@@ -638,24 +638,20 @@ pwshpy_uv_self_update() {
 }
 
 # Sets PWSHPY_UV to the uv to run the script with, for the uv PWSHPY_UV the search found in a file packed
-# with a minimum (PWSHPY_MIN_UV): left as it is when it is that version or later. Otherwise
-# `uv self update` runs once (a uv a package manager installed refuses it, a machine without internet
-# fails it) and one line on stderr names the outcome; kept when that brought it there (as root: still
-# passing pwshpy_uv_acceptable); else uv's installer runs (pwshpy_install_uv) and the first uv of that
-# version or later the search then finds is taken, or the run stops with 127. --pwshpy-no-install-uv
-# stops it with 127 before either.
+# with a minimum (PWSHPY_MIN_UV). `uv self update` runs once on every start, before the version is read,
+# so a uv that already meets the minimum still gets uv's fixes, and a normal run stays quiet: one line on
+# stderr only when the update changed the version (old -> new) or failed. Kept when it then is that
+# version or later (as root: still passing pwshpy_uv_acceptable), whatever the update's outcome (a uv a
+# package manager installed refuses it, a machine without internet fails it); else uv's installer runs
+# (pwshpy_install_uv) and the first uv of that version or later the search then finds is taken, or the
+# run stops with 127. --pwshpy-no-install-uv changes nothing about uv: no update, kept when it meets the
+# minimum, else 127.
 pwshpy_require_current_uv() {
-    _cu_version=$(pwshpy_uv_version "$PWSHPY_UV")
-    pwshpy_version_at_least "$_cu_version" "$PWSHPY_MIN_UV" && return 0
-    if [ -n "$_cu_version" ]; then
-        _cu_why="uv $_cu_version at $PWSHPY_UV is older than $PWSHPY_MIN_UV, the oldest uv this script runs with"
-    else
-        _cu_why="the uv at $PWSHPY_UV names no version this runner can read, and this script runs with uv"
-        _cu_why="$_cu_why $PWSHPY_MIN_UV or later"
-    fi
+    _cu_before=$(pwshpy_uv_version "$PWSHPY_UV")
     _cu_remedy="update it (uv self update) or install a current uv from https://astral.sh/uv"
     if [ "$PWSHPY_NO_INSTALL_UV" = "1" ]; then
-        pwshpy_die "$_cu_why, and --pwshpy-no-install-uv was given: $_cu_remedy" 127
+        pwshpy_version_at_least "$_cu_before" "$PWSHPY_MIN_UV" && return 0
+        pwshpy_die "$(pwshpy_old_uv_reason "$_cu_before"), and --pwshpy-no-install-uv was given: $_cu_remedy" 127
     fi
     if _cu_said=$(pwshpy_uv_self_update "$PWSHPY_UV"); then
         _cu_rc=0
@@ -663,12 +659,26 @@ pwshpy_require_current_uv() {
         _cu_rc=$?
     fi
     _cu_after=$(pwshpy_uv_version "$PWSHPY_UV")
-    if pwshpy_version_at_least "$_cu_after" "$PWSHPY_MIN_UV" && pwshpy_uv_acceptable "$PWSHPY_UV"; then
-        printf '%s\n' "pwshpy: $_cu_why; uv self update brought it to $_cu_after" >&2
+    _cu_failed="uv self update failed (exit code $_cu_rc${_cu_said:+: $_cu_said})"
+    _cu_meets=0
+    pwshpy_version_at_least "$_cu_after" "$PWSHPY_MIN_UV" && _cu_meets=1
+    if [ "$_cu_meets" = "1" ] && pwshpy_uv_acceptable "$PWSHPY_UV"; then
+        if [ "$_cu_rc" -ne 0 ]; then
+            printf '%s\n' "pwshpy: $_cu_failed for the uv at $PWSHPY_UV; running it as uv $_cu_after" >&2
+        elif [ "$_cu_after" != "$_cu_before" ]; then
+            printf '%s\n' "pwshpy: uv self update brought the uv at $PWSHPY_UV ${_cu_before:+from $_cu_before }to $_cu_after" >&2
+        fi
         return 0
     fi
-    if [ "$_cu_rc" -ne 0 ]; then
-        _cu_outcome="uv self update failed (exit code $_cu_rc${_cu_said:+: $_cu_said})"
+    # Named after the version found before the update, unless that one met the minimum and the update
+    # left it below it or unreadable: then after the version the update left.
+    _cu_named=$_cu_before
+    pwshpy_version_at_least "$_cu_before" "$PWSHPY_MIN_UV" && _cu_named=$_cu_after
+    _cu_why=$(pwshpy_old_uv_reason "$_cu_named")
+    if [ "$_cu_meets" = "1" ]; then
+        _cu_outcome="after uv self update it is uv $_cu_after but no longer passes the root trust rule"
+    elif [ "$_cu_rc" -ne 0 ]; then
+        _cu_outcome=$_cu_failed
     elif [ -n "$_cu_after" ]; then
         _cu_outcome="uv self update left it at $_cu_after"
     else
@@ -680,6 +690,17 @@ pwshpy_require_current_uv() {
     pwshpy_install_uv
     if ! PWSHPY_UV="$(pwshpy_find_uv "$PWSHPY_MIN_UV")"; then
         pwshpy_die "$_cu_why, and no uv $PWSHPY_MIN_UV or later was found after installing one: $_cu_remedy" 127
+    fi
+}
+
+# Prints why the uv PWSHPY_UV cannot run a file packed with the minimum PWSHPY_MIN_UV, for its version
+# "$1" (empty: none this runner can read).
+pwshpy_old_uv_reason() {
+    if [ -n "$1" ]; then
+        printf '%s' "uv $1 at $PWSHPY_UV is older than $PWSHPY_MIN_UV, the oldest uv this script runs with"
+    else
+        printf '%s' "the uv at $PWSHPY_UV names no version this runner can read, and this script runs with uv"
+        printf '%s' " $PWSHPY_MIN_UV or later"
     fi
 }
 
@@ -1120,7 +1141,7 @@ pwshpy_installer_cleanup() {
 }
 
 # Installs uv with astral.sh's installer, first naming why on stderr: _iu_announcement when set (a uv
-# older than the packed minimum), else that no uv was found.
+# still older than the packed minimum after `uv self update`), else that no uv was found.
 pwshpy_install_uv() {
     printf '%s\n' "${_iu_announcement:-uv was not found; installing it for the current user from https://astral.sh/uv ...}" >&2
     _iu_url=https://astral.sh/uv/install.sh
@@ -1208,7 +1229,7 @@ pwshpy_write_manifest() {
         printf 'elevate    : %s\n' "no (only with --pwshpy-elevate)"
     fi
     if [ -n "$PWSHPY_MIN_UV" ]; then
-        printf 'min uv     : %s\n' "$PWSHPY_MIN_UV (an older uv found is updated or replaced first)"
+        printf 'min uv     : %s\n' "$PWSHPY_MIN_UV (the uv found is self-updated at every start; one still older is replaced)"
     else
         printf 'min uv     : %s\n' "none (any uv found runs)"
     fi
@@ -1415,7 +1436,8 @@ if [ -n "$PWSHPY_UV_PIN" ]; then
     fi
     PWSHPY_UV=$PWSHPY_UV_PIN
 elif PWSHPY_UV="$(pwshpy_find_uv)"; then
-    # A pin above is used as given; a found uv older than the packed minimum is brought up to it.
+    # A pin above is used as given; with a packed minimum a found uv is self-updated, and replaced when
+    # still older.
     if [ -n "$PWSHPY_MIN_UV" ]; then
         pwshpy_require_current_uv
     fi

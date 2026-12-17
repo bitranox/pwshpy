@@ -59,9 +59,9 @@ from ._common import resolve_format
     default=MIN_UV_AUTO,
     show_default=True,
     help=(
-        "Oldest uv the runner runs the script with (X.Y.Z): it updates an older uv it finds "
-        "(uv self update), or installs a current one. 'auto' takes the version of the uv this machine "
-        "runs; 'none' records no minimum."
+        "Oldest uv the runner runs the script with (X.Y.Z): at every start it runs uv self update on "
+        "the uv it finds, and installs a current one when that uv is still older. 'auto' takes the "
+        "version of the uv this machine runs; 'none' records no minimum (no version check, no update)."
     ),
 )
 @option("--json", "as_json", is_flag=True, default=False, help="Emit the manifest as a JSON array.")

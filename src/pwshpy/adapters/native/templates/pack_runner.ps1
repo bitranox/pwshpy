@@ -8,8 +8,8 @@
     Running it unpacks them into a per-user cache, installs `uv` if this machine has none,
     runs the script, and exits with the script's own exit code. Nothing needs to be
     installed first, not even Python. A file packed with a minimum uv version (-PwshPyInfo
-    names it) first updates an older uv it finds (`uv self update`), or installs a current one
-    when that does not bring it to the minimum.
+    names it) runs `uv self update` on the uv it finds at every start, and installs a current
+    one when that uv is still older than the minimum.
 
     Look inside without running any of it:
 
@@ -29,8 +29,8 @@
         -PwshPyHelp         show this help and exit
         -PwshPyInfo         show the payload manifest and exit
         -PwshPyClean        discard the cached extraction and unpack again
-        -PwshPyNoInstallUv  fail with exit code 127 rather than installing uv, or updating
-                            one older than the minimum this file was packed with
+        -PwshPyNoInstallUv  fail with exit code 127 rather than installing uv; never runs
+                            `uv self update`, so a uv older than the packed minimum fails
         -PwshPyElevate      relaunch elevated first (UAC on Windows, sudo on POSIX);
                             exit code 77 if the elevation is refused. A file packed
                             with `pwshpy pack --elevate` does this without the switch
@@ -129,8 +129,8 @@ $PwshPyUvArgsRelative = @(@@PWSHPY_UV_ARGS_RELATIVE@@)
 $PwshPyPythonRequest = @@PWSHPY_PYTHON_REQUEST@@
 # The oldest uv this file runs the script with, X.Y.Z ('' for none; `pwshpy pack --min-uv`, by default the
 # version of the uv that packed it). A uv that knows no download of the Python the script needs fails
-# with "No download found for request", so an older uv found is updated or replaced first
-# (Resolve-PwshPyCurrentUv). With none recorded, uv's version is never asked.
+# with "No download found for request", so the uv found is self-updated at every start and replaced
+# when still older (Resolve-PwshPyCurrentUv). With none recorded, uv's version is never asked.
 $PwshPyMinUv = @@PWSHPY_MIN_UV@@
 # $true when the packed script has a git source (pack-time detection, which errs towards $true): an
 # elevated run then refuses a git older than 2.32 ([156]).
@@ -1125,33 +1125,44 @@ function Resolve-PwshPyCurrentUv {
     param([string] $Uv, [bool] $Elevated, [bool] $NoInstall)
 
     # The uv to run the script with, for the uv $Uv the search found in a file packed with a minimum
-    # ($PwshPyMinUv): $Uv itself when it is that version or later. Otherwise `uv self update` runs once
-    # (a uv a package manager installed refuses it, a machine without internet fails it) and one notice
-    # line names the outcome; $Uv again when that brought it there (elevated: still passing the trust
-    # rule); else uv's installer (Install-PwshPyUv) and the first uv of that version or later the search
-    # then finds, or the run stops with 127. -PwshPyNoInstallUv stops it with 127 before either.
-    $version = Get-PwshPyUvVersion -Uv $Uv
-    if (Test-PwshPyVersionAtLeast -Version $version -Minimum $PwshPyMinUv) { return $Uv }
-    if ($version) {
-        $why = "uv $version at $Uv is older than $PwshPyMinUv, the oldest uv this script runs with"
-    } else {
-        $why = "the uv at $Uv names no version this runner can read, and this script runs with uv $PwshPyMinUv or later"
-    }
+    # ($PwshPyMinUv). `uv self update` runs once on every start, before the version is read, so a uv
+    # that already meets the minimum still gets uv's fixes, and a normal run stays quiet: one notice line
+    # only when the update changed the version (old -> new) or failed. $Uv when it then is that version
+    # or later (elevated: still passing the trust rule), whatever the update's outcome (a uv a package
+    # manager installed refuses it, a machine without internet fails it); else uv's installer
+    # (Install-PwshPyUv) and the first uv of that version or later the search then finds, or the run
+    # stops with 127. -PwshPyNoInstallUv changes nothing about uv: no update, $Uv when it meets the
+    # minimum, else 127.
+    $before = Get-PwshPyUvVersion -Uv $Uv
     $remedy = 'update it (uv self update) or install a current uv from https://astral.sh/uv'
     if ($NoInstall) {
+        if (Test-PwshPyVersionAtLeast -Version $before -Minimum $PwshPyMinUv) { return $Uv }
+        $why = Get-PwshPyOldUvReason -Version $before -Uv $Uv
         Write-PwshPyFailure "pwshpy: $why, and -PwshPyNoInstallUv was given: $remedy"
         exit 127
     }
     $update = Invoke-PwshPyUvSelfUpdate -Uv $Uv
     $after = Get-PwshPyUvVersion -Uv $Uv
-    $current = Test-PwshPyVersionAtLeast -Version $after -Minimum $PwshPyMinUv
-    if ($current -and $Elevated) { $current = Test-PwshPyUvAcceptable -Candidate $Uv }
-    if ($current) {
-        Write-PwshPyNotice "pwshpy: $why; uv self update brought it to $after"
+    $failed = "uv self update failed (exit code $($update.Code)$(if ($update.Line) { ': ' + $update.Line }))"
+    $meets = Test-PwshPyVersionAtLeast -Version $after -Minimum $PwshPyMinUv
+    $trusted = (-not $Elevated) -or (Test-PwshPyUvAcceptable -Candidate $Uv)
+    if ($meets -and $trusted) {
+        if ($update.Code -ne 0) {
+            Write-PwshPyNotice "pwshpy: $failed for the uv at $Uv; running it as uv $after"
+        } elseif ($after -ne $before) {
+            $from = if ($before) { "from $before " } else { '' }
+            Write-PwshPyNotice "pwshpy: uv self update brought the uv at $Uv ${from}to $after"
+        }
         return $Uv
     }
-    if ($update.Code -ne 0) {
-        $outcome = "uv self update failed (exit code $($update.Code)$(if ($update.Line) { ': ' + $update.Line }))"
+    # Named after the version found before the update, unless that one met the minimum and the update
+    # left it below it or unreadable: then after the version the update left.
+    $named = if (Test-PwshPyVersionAtLeast -Version $before -Minimum $PwshPyMinUv) { $after } else { $before }
+    $why = Get-PwshPyOldUvReason -Version $named -Uv $Uv
+    if ($meets) {
+        $outcome = "after uv self update it is uv $after but no longer passes the elevated trust rule"
+    } elseif ($update.Code -ne 0) {
+        $outcome = $failed
     } elseif ($after) {
         $outcome = "uv self update left it at $after"
     } else {
@@ -1165,6 +1176,17 @@ function Resolve-PwshPyCurrentUv {
         exit 127
     }
     return $fresh
+}
+
+function Get-PwshPyOldUvReason {
+    param([string] $Version, [string] $Uv)
+
+    # Why the uv at $Uv cannot run a file packed with the minimum $PwshPyMinUv, for its version $Version
+    # (empty: none this runner can read).
+    if ($Version) {
+        return "uv $Version at $Uv is older than $PwshPyMinUv, the oldest uv this script runs with"
+    }
+    return "the uv at $Uv names no version this runner can read, and this script runs with uv $PwshPyMinUv or later"
 }
 
 function Get-PwshPyPosixUvInstaller {
@@ -2447,7 +2469,7 @@ function Write-PwshPyManifest {
         Write-Host 'elevate    : no (only with -PwshPyElevate)'
     }
     if ($PwshPyMinUv) {
-        Write-Host "min uv     : $PwshPyMinUv (an older uv found is updated or replaced first)"
+        Write-Host "min uv     : $PwshPyMinUv (the uv found is self-updated at every start; one still older is replaced)"
     } else {
         Write-Host 'min uv     : none (any uv found runs)'
     }
@@ -2616,7 +2638,8 @@ try {
             $PwshPyUv = $PwshPyUvPin
         } else {
             $PwshPyUv = Get-PwshPyUvPath -Elevated $PwshPyElevatedRun
-            # A pin above is used as given; a found uv older than the packed minimum is brought up to it.
+            # A pin above is used as given; with a packed minimum a found uv is self-updated, and
+            # replaced when still older.
             if ($PwshPyUv -and $PwshPyMinUv) {
                 $PwshPyUv = Resolve-PwshPyCurrentUv -Uv $PwshPyUv -Elevated $PwshPyElevatedRun -NoInstall $PwshPyNoInstallUv
             }

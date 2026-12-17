@@ -1974,6 +1974,34 @@ def test_an_elevated_child_that_runs_the_script_relays_its_output_and_code(tmp_p
     assert "produced no output" not in result.stderr, result.stderr
 
 
+#: A script that writes to stderr before it writes to stdout, then exits 0.
+_ENTRY_WRITING_STDERR_FIRST = """import sys
+
+print("early-stderr", file=sys.stderr, flush=True)
+print("after-stderr", flush=True)
+sys.exit(0)
+"""
+
+
+def test_an_elevated_child_whose_script_writes_stderr_relays_everything(tmp_path: Path) -> None:
+    """A line on the script's stderr does not stop the elevated child's run.
+
+    The child runs uv with its stderr redirected to a relay file, under the runner's global
+    $ErrorActionPreference = 'Stop'. Windows PowerShell 5.1 turns the first line a native program
+    writes to a redirected stderr into a terminating error there, so everything after it (and the line
+    itself) was lost and the parent exited 1 for a script that exits 0 (measured). uv writes to stderr
+    whenever it installs a package, so a first run could end that way too. Only 5.1 shows it (run the
+    module with PWSHPY_TEST_POWERSHELL=powershell); pwsh 7 passes either way.
+    """
+    entry = tmp_path / "noisy.py"
+    entry.write_text(_ENTRY_WRITING_STDERR_FIRST)
+    manifest = pack_script(entry)
+    result = _run_whole_runner_elevated(tmp_path, Path(manifest.output_path), env=_isolated_cache(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "after-stderr" in result.stdout, result.stdout + result.stderr
+    assert "early-stderr" in result.stderr, result.stderr
+
+
 #: The relaunch's working-directory line, and what a test puts in its place to start the elevated child
 #: where Windows starts it instead: System32 (/ off Windows, where .NET reports no system directory).
 _CHILD_WORKING_DIRECTORY = "$startInfo.WorkingDirectory = $callerDirectory"

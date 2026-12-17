@@ -20,6 +20,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - The elevated child's own window starts minimized, since everything it prints comes back through the
   calling window.
 
+### Fixed
+
+- Under Windows PowerShell 5.1, an elevated `.ps1` run whose script (or uv, which reports installed
+  packages on stderr) wrote a line to stderr stopped there: that line and everything after it were
+  lost and the run exited 1. The script now runs to its end and both streams come back whole.
+
 ## [1.18.0] - 2026-12-17
 
 ### Added

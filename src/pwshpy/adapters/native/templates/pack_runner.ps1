@@ -2681,6 +2681,11 @@ try {
 
     if ($PwshPyRelay) {
         # Elevated child: stream to the relay files the parent replays, then hand back the code.
+        # Under 'Stop', Windows PowerShell 5.1 turns the first line a native program writes to a
+        # redirected stderr into a terminating error: the run stopped there, losing that line and
+        # everything after it, and exited 1 (measured). The child exits right after, so nothing
+        # else runs under 'Continue'.
+        $ErrorActionPreference = 'Continue'
         . (ConvertTo-PwshPyNativeCall -FilePath $PwshPyUv -ArgumentList $PwshPyRunArgs -StdoutPath "$PwshPyRelay.out" -StderrPath "$PwshPyRelay.err")
         exit $LASTEXITCODE
     }

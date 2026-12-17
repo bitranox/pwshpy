@@ -44,6 +44,15 @@ from ._common import resolve_format
     help="Runner format: 'ps1' (PowerShell), 'sh' (POSIX shell), or 'auto' (by the -o extension).",
 )
 @option("--force", "-f", is_flag=True, default=False, help="Overwrite the output if it already exists.")
+@option(
+    "--elevate",
+    is_flag=True,
+    default=False,
+    help=(
+        "Make the runner relaunch itself elevated (UAC on Windows, sudo on POSIX) when started without "
+        "admin rights, as its -PwshPyElevate / --pwshpy-elevate switch does."
+    ),
+)
 @option("--json", "as_json", is_flag=True, default=False, help="Emit the manifest as a JSON array.")
 @option("--jsonl", "as_jsonl", is_flag=True, default=False, help="Emit the manifest as one JSON line.")
 @click.pass_context
@@ -57,6 +66,7 @@ def cli_pack(
     root: str | None,
     runner_format: str,
     force: bool,
+    elevate: bool,
     as_json: bool,
     as_jsonl: bool,
 ) -> None:
@@ -74,6 +84,7 @@ def cli_pack(
         root=root,
         force=force,
         format=RunnerFormat(runner_format),
+        elevate=elevate,
     )
     manifest = get_cli_context(ctx).services.ps.pack_script(entry, dest, options=options)
     _warn_on_undeclared(manifest)

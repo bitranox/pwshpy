@@ -61,6 +61,8 @@ class PackOptions:
         force: Overwrite the destination if it already exists.
         format: Which runner to emit (see :class:`~pwshpy.domain.enums.RunnerFormat`); ``AUTO``
             picks ``.sh`` for a ``.sh`` destination, else a PowerShell ``.ps1``.
+        elevate: Make the runner relaunch itself elevated (UAC on Windows, sudo on POSIX) when it is
+            started without admin rights, as its ``-PwshPyElevate`` / ``--pwshpy-elevate`` switch asks.
     """
 
     include: Sequence[str | Path] = ()
@@ -68,6 +70,7 @@ class PackOptions:
     root: str | Path | None = None
     force: bool = False
     format: RunnerFormat = RunnerFormat.AUTO
+    elevate: bool = False
 
 
 #: The all-defaults options, shared as an immutable singleton so it can be a parameter default
@@ -92,6 +95,8 @@ class RunnerContent:
             an elevated run hands ``uv python find``; ``""`` for none.
         has_git_source: Whether the script has a git source (see :func:`has_git_source`), for which an
             elevated run of either runner refuses a git older than 2.32.
+        elevate: The runner's elevation default (:attr:`PackOptions.elevate`): whether it relaunches
+            itself elevated without being asked to.
     """
 
     payload_b64: str
@@ -101,6 +106,7 @@ class RunnerContent:
     file_hashes: Sequence[FileDigest] = field(default_factory=tuple)
     python_request: str = ""
     has_git_source: bool = False
+    elevate: bool = False
 
 
 class FileDigest(NamedTuple):
@@ -182,7 +188,7 @@ _POWERSHELL_QUOTES = frozenset(chr(code) for code in (0x27, 0x2018, 0x2019, 0x20
 #: Placeholders the runner template exposes for substitution.  Distinctive enough that
 #: they cannot occur in hand-written PowerShell by accident. The two PATH variables are the ones an
 #: elevated run hands the shim the caller's PATH and uv's in ([107]); the git-source flag is what an
-#: elevated run checks the git version for ([156]).
+#: elevated run checks the git version for ([156]); the elevation default is what ``pack --elevate`` sets.
 _PLACEHOLDERS = (
     "@@PWSHPY_PAYLOAD_B64@@",
     "@@PWSHPY_PAYLOAD_SHA256@@",
@@ -198,6 +204,7 @@ _PLACEHOLDERS = (
     "@@PWSHPY_UV_PATH_ENV@@",
     "@@PWSHPY_GIT_SOURCE@@",
     "@@PWSHPY_CALLER_ENV@@",
+    "@@PWSHPY_ELEVATE@@",
 )
 
 #: The entry name as plain text, for the runners' help comments. Optional (a template may or may not
@@ -212,8 +219,9 @@ _POWERSHELL_COMMENT_END = "#>"
 #: Placeholders the POSIX ``.sh`` runner exposes. It needs no out-of-band argv channel (POSIX
 #: ``sh`` forwards ``"$@"`` intact), and an unelevated run executes the entry itself; only a root run
 #: goes through the shim (to change back to the caller's directory and give back its PATH), so it
-#: names the shim, the variables the shim reads, and the uv args with relative paths re-anchored; and
-#: whether the script has a git source, for which a root run checks the git version ([116]).
+#: names the shim, the variables the shim reads, and the uv args with relative paths re-anchored;
+#: whether the script has a git source, for which a root run checks the git version ([116]); and the
+#: elevation default ``pack --elevate`` sets.
 _SH_PLACEHOLDERS = (
     "@@PWSHPY_PAYLOAD_B64@@",
     "@@PWSHPY_PAYLOAD_SHA256@@",
@@ -229,6 +237,7 @@ _SH_PLACEHOLDERS = (
     "@@PWSHPY_PYTHON_REQUEST@@",
     "@@PWSHPY_GIT_SOURCE@@",
     "@@PWSHPY_CALLER_ENV@@",
+    "@@PWSHPY_ELEVATE@@",
 )
 
 #: The variable the POSIX runner sets, for a root run, to the caller's directory with one trailing
@@ -871,7 +880,7 @@ def render_runner(template: str, content: RunnerContent) -> str:
         >>> render_runner("|".join(_PLACEHOLDERS), content).split("|")  # doctest: +NORMALIZE_WHITESPACE
         ['Ym9keQ==', 'ab12', "'t.py'", "'--with','rich'", 'ff *t.py', '__pwshpy_pack_main__.py',
          'PWSHPY_PACK_ARGV', 'PWSHPY_PACK_CWD', "'',''", "''", 'PWSHPY_PACK_PATH', 'PWSHPY_PACK_UV_PATH',
-         '$false', 'PWSHPY_PACK_CALLER']
+         '$false', 'PWSHPY_PACK_CALLER', '$false']
     """
     missing = [token for token in _PLACEHOLDERS if token not in template]
     if missing:
@@ -900,6 +909,7 @@ def render_runner(template: str, content: RunnerContent) -> str:
             "@@PWSHPY_PYTHON_REQUEST@@": _powershell_literal(content.python_request),
             "@@PWSHPY_GIT_SOURCE@@": "$true" if content.has_git_source else "$false",
             "@@PWSHPY_CALLER_ENV@@": CALLER_ENV_VAR,
+            "@@PWSHPY_ELEVATE@@": "$true" if content.elevate else "$false",
         },
     )
 
@@ -1033,6 +1043,8 @@ def render_posix_runner(template: str, content: RunnerContent) -> str:
             "@@PWSHPY_PYTHON_REQUEST@@": _posix_shell_word(content.python_request),
             "@@PWSHPY_GIT_SOURCE@@": _posix_shell_word("1" if content.has_git_source else "0"),
             "@@PWSHPY_CALLER_ENV@@": CALLER_ENV_VAR,
+            # Bare, as the runner's own default was before the placeholder: a constant needs no quoting.
+            "@@PWSHPY_ELEVATE@@": "1" if content.elevate else "0",
         },
     )
 

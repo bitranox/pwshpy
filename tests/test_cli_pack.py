@@ -177,3 +177,33 @@ def test_unpack_rejects_a_file_that_is_not_a_pack(
     stray.write_text("Write-Host 'hi'\n")
     result = cli_runner.invoke(cli, ["unpack", str(stray), "-o", str(tmp_path / "out")], obj=production_factory)
     assert result.exit_code != 0
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("runner_format", ["ps1", "sh"])
+@pytest.mark.parametrize("elevate", [False, True], ids=["default", "elevate"])
+def test_pack_elevate_flag_reaches_the_runner_and_the_manifest(
+    cli_runner: CliRunner,
+    production_factory: Callable[[], AppServices],
+    tmp_path: Path,
+    runner_format: str,
+    elevate: bool,
+) -> None:
+    """--elevate packs a runner that elevates itself by default, and the --json manifest says so."""
+    entry = _project(tmp_path)
+    target = tmp_path / f"app.{runner_format}"
+    flags = ["--elevate"] if elevate else []
+    result = cli_runner.invoke(
+        cli,
+        ["pack", str(entry), "-o", str(target), "--format", runner_format, *flags, "--json"],
+        obj=production_factory,
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)[0]["elevate"] is elevate
+    line = {
+        ("ps1", False): "$PwshPyPackedElevate = $false",
+        ("ps1", True): "$PwshPyPackedElevate = $true",
+        ("sh", False): "PWSHPY_PACKED_ELEVATE=0",
+        ("sh", True): "PWSHPY_PACKED_ELEVATE=1",
+    }[runner_format, elevate]
+    assert target.read_text(encoding="utf-8").splitlines().count(line) == 1

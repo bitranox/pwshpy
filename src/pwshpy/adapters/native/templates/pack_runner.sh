@@ -19,7 +19,9 @@
 #     --pwshpy-info          show the payload manifest and exit
 #     --pwshpy-clean         discard the cached extraction and unpack again
 #     --pwshpy-no-install-uv fail instead of installing uv when it is missing
-#     --pwshpy-elevate       relaunch under sudo first; exit 77 if sudo refuses
+#     --pwshpy-elevate       relaunch under sudo first; exit 77 if sudo refuses. A file
+#                            packed with `pwshpy pack --elevate` does this without the
+#                            switch (--pwshpy-info shows "elevate : yes" then)
 #     --pwshpy-uv PATH       run the uv at this absolute path instead of searching for one
 #
 # Run as root, it only runs a uv that root owns and no other account can modify (the file, the
@@ -120,6 +122,9 @@ PWSHPY_PYTHON_REQUEST=@@PWSHPY_PYTHON_REQUEST@@
 # 1 when the packed script has a git source (pack-time detection, which errs towards 1): a root run then
 # refuses a git older than 2.32.
 PWSHPY_GIT_SOURCE=@@PWSHPY_GIT_SOURCE@@
+# 1 when this file was packed with `pwshpy pack --elevate`: it then relaunches itself under sudo first, as
+# --pwshpy-elevate asks, unless it already runs as root or is that relaunch.
+PWSHPY_PACKED_ELEVATE=@@PWSHPY_ELEVATE@@
 
 # The base64 payload, as a heredoc so a very long blob needs no shell quoting.
 pwshpy_payload_b64() {
@@ -1070,6 +1075,11 @@ pwshpy_write_manifest() {
     else
         printf 'git source : %s\n' "no"
     fi
+    if [ "$PWSHPY_PACKED_ELEVATE" = "1" ]; then
+        printf 'elevate    : %s\n' "yes (relaunches itself under sudo first)"
+    else
+        printf 'elevate    : %s\n' "no (only with --pwshpy-elevate)"
+    fi
     printf 'cache dir  : %s\n' "$PWSHPY_CACHE"
     printf 'files      :\n'
     _oldifs=$IFS
@@ -1092,7 +1102,8 @@ pwshpy_write_manifest() {
 
 PWSHPY_CLEAN=0
 PWSHPY_NO_INSTALL_UV=0
-PWSHPY_WANT_ELEVATE=0
+PWSHPY_WANT_ELEVATE=$PWSHPY_PACKED_ELEVATE
+PWSHPY_RELAUNCHED=0
 PWSHPY_INFO=0
 PWSHPY_UV_PIN=
 # The consumed value-less switches an elevated relaunch must pass on again, so the list needs no
@@ -1120,6 +1131,11 @@ while [ "$#" -gt 0 ]; do
             ;;
         --pwshpy-elevate)
             PWSHPY_WANT_ELEVATE=1
+            shift
+            ;;
+        --pwshpy-relaunched)
+            # Set only by the elevated relaunch below.
+            PWSHPY_RELAUNCHED=1
             shift
             ;;
         --pwshpy-uv)
@@ -1161,7 +1177,10 @@ fi
 # No sudo at all is a missing tool (127), not a refusal.
 # Relaunch through /bin/sh rather than exec-ing "$0": a packed file is usually not executable.
 # The explicit -- keeps the script's own arguments from being parsed as wrapper switches again.
-if [ "$PWSHPY_WANT_ELEVATE" = "1" ] && [ "$PWSHPY_AS_ROOT" != "1" ]; then
+# Never from the relaunch itself (--pwshpy-relaunched): it runs as what sudo gave it, so one that did not
+# end up root (sudoers runas_default naming another account) cannot ask again and again in a file packed
+# to elevate by default.
+if [ "$PWSHPY_WANT_ELEVATE" = "1" ] && [ "$PWSHPY_AS_ROOT" != "1" ] && [ "$PWSHPY_RELAUNCHED" != "1" ]; then
     if ! command -v sudo >/dev/null 2>&1; then
         printf '%s\n' "pwshpy: sudo not found; cannot elevate" >&2
         exit 127
@@ -1200,7 +1219,7 @@ if [ "$PWSHPY_WANT_ELEVATE" = "1" ] && [ "$PWSHPY_AS_ROOT" != "1" ]; then
     # relaunch's parent would be this shell's own parent, which holds no credential, so sudo -n would
     # refuse with 1, an exit code the script could have returned too ([R8]).
     # shellcheck disable=SC2086
-    sudo -n /bin/sh "$0" $PWSHPY_FWD "$@"
+    sudo -n /bin/sh "$0" --pwshpy-relaunched $PWSHPY_FWD "$@"
     exit $?
 fi
 

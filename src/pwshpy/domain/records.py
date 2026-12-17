@@ -973,6 +973,8 @@ class PackedScript(PSRecord):
     name is usually not a distribution name (``yaml`` is PyYAML, ``cv2`` is opencv-python).
     ``has_script_metadata`` records whether the entry carried a PEP 723 block, which is what
     tells a caller that ``external_imports`` are declared somewhere rather than forgotten.
+    ``elevate`` records whether the runner relaunches itself elevated (UAC on Windows, sudo on
+    POSIX) without being asked to, as packed with ``pwshpy pack --elevate``.
 
     Example:
         >>> m = PackedScript(output_path="tool.ps1", entry="tool.py", files=["tool.py"],
@@ -989,6 +991,7 @@ class PackedScript(PSRecord):
     uv_args: list[str] = Field(default_factory=list)
     external_imports: list[str] = Field(default_factory=list)
     has_script_metadata: bool = False
+    elevate: bool = False
 
     @property
     def file_count(self) -> int:

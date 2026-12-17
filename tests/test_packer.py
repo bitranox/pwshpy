@@ -783,3 +783,50 @@ def test_the_ps1_hand_over_names_are_the_shims_and_the_doubles(tmp_path: Path) -
     runner_names = tuple(re.findall(r"'([A-Z_]+)'", listed.group(1)))
     stub_names = tuple(looped.group(1).split())
     assert runner_names == stub_names == CALLER_ENV_NAMES == HOME_VARIABLES, (runner_names, stub_names)
+
+
+#: The line of each runner that holds the elevation default ``pwshpy pack --elevate`` sets, by format.
+_PACKED_ELEVATE_LINES = {
+    RunnerFormat.PS1: ("$PwshPyPackedElevate = $false", "$PwshPyPackedElevate = $true"),
+    RunnerFormat.SH: ("PWSHPY_PACKED_ELEVATE=0", "PWSHPY_PACKED_ELEVATE=1"),
+}
+
+
+def _pack_both_ways(tmp_path: Path, fmt: RunnerFormat) -> tuple[list[str], list[str]]:
+    """The lines of the same entry packed without and with ``elevate``, in one format."""
+    entry = _project(tmp_path)
+    suffix = ".sh" if fmt is RunnerFormat.SH else ".ps1"
+    plain = pack_script(entry, tmp_path / f"plain{suffix}", options=PackOptions(format=fmt))
+    raised = pack_script(entry, tmp_path / f"raised{suffix}", options=PackOptions(format=fmt, elevate=True))
+    assert (plain.elevate, raised.elevate) == (False, True)
+    return (
+        Path(plain.output_path).read_text(encoding="utf-8").splitlines(),
+        Path(raised.output_path).read_text(encoding="utf-8").splitlines(),
+    )
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("fmt", [RunnerFormat.PS1, RunnerFormat.SH], ids=["ps1", "sh"])
+def test_elevate_changes_only_the_packed_elevation_default(tmp_path: Path, fmt: RunnerFormat) -> None:
+    """``--elevate`` sets the runner's elevation default and nothing else: the runner packed without it
+    is the same text but for that one line, which reads off, so a default pack behaves as before."""
+    plain, raised = _pack_both_ways(tmp_path, fmt)
+    off, on = _PACKED_ELEVATE_LINES[fmt]
+    assert len(plain) == len(raised)
+    differing = [(a, b) for a, b in zip(plain, raised, strict=True) if a != b]
+    assert differing == [(off, on)], differing
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("fmt", [RunnerFormat.PS1, RunnerFormat.SH], ids=["ps1", "sh"])
+@pytest.mark.parametrize("elevate", [False, True], ids=["default", "elevate"])
+def test_unpack_reports_whether_the_runner_elevates_by_default(
+    tmp_path: Path, fmt: RunnerFormat, elevate: bool
+) -> None:
+    """unpack reads the packed elevation default back, so a re-pack can pass --elevate again."""
+    suffix = ".sh" if fmt is RunnerFormat.SH else ".ps1"
+    manifest = pack_script(
+        _project(tmp_path), tmp_path / f"app{suffix}", options=PackOptions(format=fmt, elevate=elevate)
+    )
+    assert manifest.elevate is elevate
+    assert unpack_script(manifest.output_path, tmp_path / "out").elevate is elevate

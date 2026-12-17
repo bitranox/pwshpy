@@ -6,6 +6,23 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- `pwshpy pack --elevate` (library: `PackOptions(elevate=True)`) packs a runner that elevates itself:
+  started without admin rights it relaunches elevated (UAC on Windows, `sudo` on POSIX) exactly as
+  its `-PwshPyElevate` / `--pwshpy-elevate` switch does, with the same exit 77 when the elevation is
+  refused. `-PwshPyHelp` / `-PwshPyInfo` (`--pwshpy-help` / `--pwshpy-info`) still never elevate. The
+  manifest of `pack` and `unpack` (and `--json`) carries `elevate`, and `-PwshPyInfo` /
+  `--pwshpy-info` prints an `elevate` line. A runner packed without it differs from before only in
+  that line and in the help text.
+
+### Fixed
+
+- The POSIX elevated relaunch of both runners (and the UAC relaunch of the `.ps1`, by its relay
+  switch) is marked, and the marked child never relaunches again: a sudo that runs the relaunch as an
+  account other than root (sudoers `runas_default`) can no longer start a chain of relaunches in a
+  runner that elevates by default.
+
 ### Docs
 
 - The `using-pwsh` skill: corrections and additions from field reports, matching its twin in the

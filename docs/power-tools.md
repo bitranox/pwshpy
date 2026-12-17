@@ -354,12 +354,13 @@ ps.pack_script("tool.py")  # -> tool.ps1, next to the entry (auto: PowerShell by
 ps.pack_script("tool.py", "tool.sh")  # -> a POSIX shell runner (auto-detected from the .sh suffix)
 ps.pack_script("tool.py", "dist/tool.ps1", options=PackOptions(with_packages=["rich"], force=True))
 ps.pack_script("tool.py", "run", options=PackOptions(format=RunnerFormat.SH))  # force .sh regardless of name
+ps.pack_script("setup.py", "setup.ps1", options=PackOptions(elevate=True))  # relaunches itself elevated
 ps.unpack_script("dist/tool.ps1", "src/")  # edit it and pack again - reads .ps1 OR .sh
 ```
 
 The how-to-pack choices live on one `PackOptions` value object (`include`, `with_packages`,
-`root`, `force`, `format`), so the call stays `pack_script(entry, dest, options=...)` rather than a
-long keyword list. `format` is `RunnerFormat.AUTO` by default (pick from the `-o` extension - `.sh`
+`root`, `force`, `format`, `elevate`), so the call stays `pack_script(entry, dest, options=...)`
+rather than a long keyword list. `format` is `RunnerFormat.AUTO` by default (pick from the `-o` extension - `.sh`
 gives a shell runner, anything else a `.ps1`); `RunnerFormat.PS1` / `RunnerFormat.SH` force it.
 
 ```bash
@@ -367,6 +368,7 @@ pwshpy pack tool.py -o dist/tool.ps1        # embed the entry + the local module
 pwshpy pack tool.py -o dist/tool.sh         # a POSIX shell runner instead (auto-detected)
 pwshpy pack tool.py -o run --format sh      # force the shell runner for a name without a suffix
 pwshpy pack tool.py --include data.json     # for what import analysis cannot see
+pwshpy pack setup.py --elevate              # a runner that relaunches itself elevated (UAC / sudo)
 pwshpy unpack dist/tool.sh -o src/          # restore the sources (format sniffed automatically)
 ```
 
@@ -402,14 +404,14 @@ On the recipient's side the artefact takes a few switches of its own; everything
 to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells the same switches
 `--pwshpy-...`:
 
-| `.ps1` switch        | `.sh` switch             | Effect                                                                                                                                                 |
-|----------------------|--------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `-PwshPyInfo`        | `--pwshpy-info`          | print the manifest (entry, payload hash, uv args, `git source`, cache dir, file list; both runners print the same six fields) without running anything |
-| `-PwshPyClean`       | `--pwshpy-clean`         | discard the cached extraction and unpack again                                                                                                         |
-| `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv                                                                                                            |
-| `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused                                                                          |
-| `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                               |
-| `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                           |
+| `.ps1` switch        | `.sh` switch             | Effect                                                                                                                                                              |
+|----------------------|--------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `-PwshPyInfo`        | `--pwshpy-info`          | print the manifest (entry, payload hash, uv args, `git source`, `elevate`, cache dir, file list; both runners print the same seven fields) without running anything |
+| `-PwshPyClean`       | `--pwshpy-clean`         | discard the cached extraction and unpack again                                                                                                                      |
+| `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv                                                                                                                         |
+| `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                   |
+| `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                                            |
+| `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                        |
 
 Details worth knowing:
 

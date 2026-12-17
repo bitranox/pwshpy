@@ -438,7 +438,10 @@ is not HTTP, or a body cut short, fails with `NativeCallError` too.
 unpacks itself, installs `uv` if the target machine has none, runs the script and returns its exit
 code. Options: `-o/--out`, `--format auto|ps1|sh` (default `auto`: pick from the `-o` suffix - `.sh`
 gives a POSIX-shell runner, anything else a `.ps1`), `--include PATH` (repeatable, for files no
-import reveals), `--with PKG` (repeatable extra dependency), `--root DIR`, `--force`. Third-party
+import reveals), `--with PKG` (repeatable extra dependency), `--root DIR`, `--force`, `--elevate`
+(the runner relaunches itself elevated - UAC on Windows, `sudo` on POSIX - when started without
+admin rights, as its `-PwshPyElevate` / `--pwshpy-elevate` switch does; the manifest's `elevate`
+field reports it, and `unpack` reads it back). Third-party
 dependencies come from the entry's PEP 723 block or `--with`; they are never inferred from import
 names. The `.ps1` runs on Windows PowerShell 5.1 / pwsh 7; the `.sh` runs under any POSIX `/bin/sh`
 (dash, busybox ash, macOS `sh`, bash). Both pack and unpack are pure Python, so a `.sh` can be built

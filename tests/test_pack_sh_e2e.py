@@ -478,15 +478,17 @@ def _elevate_setup(
     cached: bool = True,
     per_parent: bool = False,
     nopasswd: str | None = None,
+    elevate: bool = False,
 ) -> tuple[Path, Path, dict[str, str]]:
     """A packed marker-writing script, a sudo double on PATH, and the marker the script writes.
 
     The double logs every call to ``sudo-calls.txt`` in ``tmp_path``; ``cached``, ``per_parent`` and
-    ``nopasswd`` as for :func:`elevation_doubles.write_fake_sudo`.
+    ``nopasswd`` as for :func:`elevation_doubles.write_fake_sudo`; ``elevate`` packs the script with
+    ``pwshpy pack --elevate``.
     """
     entry = tmp_path / "who.py"
     entry.write_text(_ELEVATE_ENTRY)
-    runner = _pack_sh(entry, tmp_path / "who.sh")
+    runner = _pack_sh(entry, tmp_path / "who.sh", elevate=elevate)
     # Executable, so each test isolates its own defect; the non-executable case clears the bit.
     runner.chmod(0o755)
     bin_dir = tmp_path / "fake-bin"
@@ -600,6 +602,79 @@ def test_elevate_relaunches_a_runner_that_is_not_executable(tmp_path: Path) -> N
     result = _run(["sh"], runner, "--pwshpy-elevate", env=environment)
     assert result.returncode == 9, result.stderr
     assert marker.exists()
+
+
+def _relaunches(calls: Path, runner: Path) -> list[str]:
+    """The relaunches the sudo double logged: each ``sudo -n /bin/sh <runner> ...`` call."""
+    if not calls.exists():
+        return []
+    prefix = f"-n /bin/sh {runner} "
+    return [call for call in calls.read_text(encoding="utf-8").splitlines() if call.startswith(prefix)]
+
+
+@_needs_non_root
+def test_a_runner_packed_to_elevate_relaunches_once_without_the_switch(tmp_path: Path) -> None:
+    """``pwshpy pack --elevate``: started without --pwshpy-elevate, the runner relaunches under sudo by
+    itself and the script's exit code comes back. The relaunch runs as this account (the sudo double
+    runs it as the caller, as a sudoers runas_default other than root would), so only the relaunch's
+    own marker keeps it from asking sudo again and again: exactly one relaunch."""
+    runner, marker, environment = _elevate_setup(tmp_path, grant=True, elevate=True)
+    result = _run(["sh"], runner, "a b", env=environment)
+    assert result.returncode == 9, result.stdout + result.stderr
+    assert marker.exists(), "the packed script never ran: " + result.stderr
+    assert "argv:['a b']" in result.stdout, result.stdout
+    relaunches = _relaunches(tmp_path / "sudo-calls.txt", runner)
+    assert len(relaunches) == 1, relaunches
+
+
+@_needs_non_root
+def test_a_runner_packed_to_elevate_is_declined_like_the_switch(tmp_path: Path) -> None:
+    """A refused sudo for a runner packed with --elevate is the same exit 77 as --pwshpy-elevate."""
+    runner, marker, environment = _elevate_setup(tmp_path, grant=False, elevate=True)
+    result = _run(["sh"], runner, env=environment)
+    assert result.returncode == 77, result.stdout + result.stderr
+    assert "pwshpy: elevation declined" in result.stderr
+    assert not marker.exists(), "the packed script ran although sudo refused"
+
+
+@_needs_non_root
+def test_a_runner_not_packed_to_elevate_never_calls_sudo(tmp_path: Path) -> None:
+    """The control: the same run of a default pack stays unelevated and never asks sudo."""
+    runner, marker, environment = _elevate_setup(tmp_path, grant=True)
+    result = _run(["sh"], runner, env=environment)
+    assert result.returncode == 9, result.stdout + result.stderr
+    assert marker.exists()
+    assert not (tmp_path / "sudo-calls.txt").exists(), (tmp_path / "sudo-calls.txt").read_text()
+
+
+@_needs_non_root
+@pytest.mark.parametrize("switch", ["--pwshpy-help", "--pwshpy-info"])
+def test_help_and_info_of_a_runner_packed_to_elevate_never_elevate(tmp_path: Path, switch: str) -> None:
+    """--pwshpy-help and --pwshpy-info need no root, also in a runner packed with --elevate; the
+    manifest says the runner elevates by default."""
+    runner, marker, environment = _elevate_setup(tmp_path, grant=True, elevate=True)
+    result = _run(["sh"], runner, switch, env=environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / "sudo-calls.txt").exists(), f"sudo was called for {switch}"
+    assert not marker.exists(), f"the packed script ran for {switch}"
+    if switch == "--pwshpy-info":
+        assert "elevate    : yes (relaunches itself under sudo first)" in result.stdout.splitlines(), result.stdout
+
+
+@pytest.mark.parametrize("elevate", [False, True], ids=["default", "elevate"])
+def test_info_names_whether_the_runner_elevates_by_default(tmp_path: Path, elevate: bool) -> None:
+    """--pwshpy-info shows the elevation default the pack recorded."""
+    entry = tmp_path / "app.py"
+    entry.write_text("print('hi')\n")
+    runner = _pack_sh(entry, tmp_path / "app.sh", elevate=elevate)
+    result = _run(["sh"], runner, "--pwshpy-info", env=_env(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = (
+        "elevate    : yes (relaunches itself under sudo first)"
+        if elevate
+        else "elevate    : no (only with --pwshpy-elevate)"
+    )
+    assert expected in result.stdout.splitlines(), result.stdout
 
 
 @_needs_non_root

@@ -29,7 +29,9 @@
         -PwshPyClean        discard the cached extraction and unpack again
         -PwshPyNoInstallUv  fail with exit code 127 rather than installing uv
         -PwshPyElevate      relaunch elevated first (UAC on Windows, sudo on POSIX);
-                            exit code 77 if the elevation is refused
+                            exit code 77 if the elevation is refused. A file packed
+                            with `pwshpy pack --elevate` does this without the switch
+                            (-PwshPyInfo shows "elevate : yes" then)
         -PwshPyUv PATH      run the uv at this absolute path instead of searching for one
 
     Run elevated (an administrator token, SYSTEM, or root), it only runs a uv that no other account
@@ -125,6 +127,9 @@ $PwshPyPythonRequest = @@PWSHPY_PYTHON_REQUEST@@
 # $true when the packed script has a git source (pack-time detection, which errs towards $true): an
 # elevated run then refuses a git older than 2.32 ([156]).
 $PwshPyGitSource = @@PWSHPY_GIT_SOURCE@@
+# $true when this file was packed with `pwshpy pack --elevate`: it then relaunches itself elevated first,
+# as -PwshPyElevate asks, unless it already runs elevated or is that relaunch.
+$PwshPyPackedElevate = @@PWSHPY_ELEVATE@@
 
 $PwshPyFileHashes = @'
 @@PWSHPY_FILE_HASHES@@
@@ -1943,7 +1948,10 @@ function Invoke-PwshPyElevated {
         # sudo's own code, which no wrapper can tell from the script's.
         # Every word literal (ConvertTo-PwshPyNativeCall): the caller's '*' or '~' reaches the
         # script as typed, and a runner path holding '?' names this file, not a sibling it matches.
-        $sudoArgs = @('-n') + $sudoPrefix + @((Get-PwshPyHostPath), '-NoProfile', '-File', $self)
+        # -PwshPyRelaunched marks the child as the relaunch, so it never relaunches again: a sudo that runs
+        # it as an account other than root (sudoers runas_default) would otherwise ask sudo once more,
+        # without end, in a file packed to elevate by default.
+        $sudoArgs = @('-n') + $sudoPrefix + @((Get-PwshPyHostPath), '-NoProfile', '-File', $self, '-PwshPyRelaunched')
         if ($null -ne $ForwardArgs) { $sudoArgs += $ForwardArgs }
         . (ConvertTo-PwshPyNativeCall -FilePath 'sudo' -ArgumentList $sudoArgs)
         exit $LASTEXITCODE
@@ -2064,6 +2072,11 @@ function Write-PwshPyManifest {
     } else {
         Write-Host 'git source : no'
     }
+    if ($PwshPyPackedElevate) {
+        Write-Host 'elevate    : yes (relaunches itself elevated first)'
+    } else {
+        Write-Host 'elevate    : no (only with -PwshPyElevate)'
+    }
     Write-Host "cache dir  : $CacheDir"
     Write-Host 'files      :'
     foreach ($line in ($PwshPyFileHashes -split "`n")) {
@@ -2081,7 +2094,8 @@ try {
 
     $PwshPyClean = $false
     $PwshPyNoInstallUv = $false
-    $PwshPyWantElevate = $false
+    $PwshPyWantElevate = $PwshPyPackedElevate
+    $PwshPyRelaunched = $false
     $PwshPyInfo = $false
     $PwshPyHelp = $false
     $PwshPyRelay = $null
@@ -2090,7 +2104,8 @@ try {
     $PwshPyUvPin = $null
     $PwshPyRest = New-Object System.Collections.ArrayList
     # The consumed switches an elevated relaunch must pass on again; every other one is either
-    # handled before the relaunch (-PwshPyHelp, -PwshPyInfo) or set by it (-PwshPyRelay, -PwshPyRelayCwd, -PwshPyRelayCwdUnc).
+    # handled before the relaunch (-PwshPyHelp, -PwshPyInfo) or set by it (-PwshPyRelay, -PwshPyRelayCwd, -PwshPyRelayCwdUnc,
+    # -PwshPyRelaunched).
     $PwshPyRelaunchSwitches = New-Object System.Collections.ArrayList
     $PwshPyExpectRelay = $false
     $PwshPyExpectRelayCwd = $false
@@ -2113,6 +2128,7 @@ try {
             '-PwshPyClean' { $PwshPyClean = $true; [void]$PwshPyRelaunchSwitches.Add($text); continue }
             '-PwshPyNoInstallUv' { $PwshPyNoInstallUv = $true; [void]$PwshPyRelaunchSwitches.Add($text); continue }
             '-PwshPyElevate' { $PwshPyWantElevate = $true; continue }
+            '-PwshPyRelaunched' { $PwshPyRelaunched = $true; continue }
             '-PwshPyInfo' { $PwshPyInfo = $true; continue }
             '-PwshPyHelp' { $PwshPyHelp = $true; continue }
             '-PwshPyRelay' { $PwshPyExpectRelay = $true; continue }
@@ -2164,7 +2180,10 @@ try {
 
         if ($PwshPyInfo) { Write-PwshPyManifest -CacheDir $PwshPyCacheDir; exit 0 }
 
-        if ($PwshPyWantElevate -and -not (Test-PwshPyElevated)) {
+        # Never from the relaunch itself (-PwshPyRelay on Windows, -PwshPyRelaunched on POSIX): it runs as
+        # what the elevation gave it, so one that did not end up elevated (sudo's runas_default naming
+        # another account) cannot ask again and again in a file packed to elevate by default.
+        if ($PwshPyWantElevate -and -not $PwshPyRelay -and -not $PwshPyRelaunched -and -not (Test-PwshPyElevated)) {
             exit (Invoke-PwshPyElevated -ForwardArgs (@($PwshPyRelaunchSwitches.ToArray()) + $PwshPyForward))
         }
 

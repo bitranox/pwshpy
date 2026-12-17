@@ -371,6 +371,9 @@ machine needs neither Python nor a venv.
 Pick the format for the target: a `.ps1` for Windows PowerShell 5.1 / pwsh 7, or a `.sh` for **any
 POSIX `/bin/sh` (not only bash - dash, busybox ash, macOS `sh`, ...)**. The format auto-detects from
 the `-o` suffix, or force it with `--format ps1|sh` (API: `PackOptions(format=RunnerFormat.SH)`).
+`--elevate` (API: `PackOptions(elevate=True)`) packs a runner that relaunches itself elevated (UAC on
+Windows, `sudo` on POSIX) when started without admin rights, as its `-PwshPyElevate` /
+`--pwshpy-elevate` switch does; the manifest's `elevate` field says which kind a pack is.
 Both pack and unpack are pure Python, so you can build a `.sh` on Windows and a `.ps1` on Linux, and
 `unpack` reads either format on either OS. An elevated run (administrator, SYSTEM or root) only runs
 a `uv` no other account can modify and only a uv-managed Python, and gives uv only the `PATH`

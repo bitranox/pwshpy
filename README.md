@@ -98,7 +98,9 @@ against that tasting menu of betrayals, here is what you get instead:
   from the script's PEP 723 block or `--with` (uv even fetches a matching interpreter); arguments,
   unicode, and exit codes arrive intact. Packing and unpacking are pure Python, so you can build a
   `.sh` on Windows and a `.ps1` on Linux, and `pwshpy unpack` reads either format on either OS to
-  give the sources back for editing and repacking. The file explains itself (`-PwshPyHelp` /
+  give the sources back for editing and repacking. A tool that needs admin rights is packed with
+  `--elevate`: the file then relaunches itself elevated (UAC on Windows, `sudo` on POSIX) when it is
+  started without them. The file explains itself (`-PwshPyHelp` /
   `--pwshpy-help`). No installer, no venv, no README of setup steps - just a script that runs.
 - **Built for LLMs and agents, on purpose.** pwshpy is deliberately shaped so a model can use it
   *optimally*: typed records, the obvious-code-is-the-correct-code discipline, and real exceptions

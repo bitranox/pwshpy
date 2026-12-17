@@ -750,6 +750,92 @@ def test_elevate_switch_exits_77_when_sudo_refuses(tmp_path: Path) -> None:
     assert not marker.exists(), "the packed script ran although sudo refused"
 
 
+def _packed_to_elevate(tmp_path: Path, *, grant: bool, elevate: bool = True) -> tuple[Path, Path, Path, dict[str, str]]:
+    """A marker-writing script packed with ``elevate``, a sudo double on PATH: runner, marker, call log, env."""
+    entry = tmp_path / "who.py"
+    marker = tmp_path / "ran.marker"
+    entry.write_text(
+        f'import sys\nopen({str(marker)!r}, "w").close()\nprint("argv:" + repr(sys.argv[1:]))\nsys.exit(9)\n'
+    )
+    runner = Path(pack_script(entry, options=PackOptions(elevate=elevate)).output_path)
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "sudo-calls.txt"
+    write_fake_sudo(bin_dir, grant=grant, calls=calls)
+    return runner, marker, calls, _sudo_double_env(tmp_path, bin_dir)
+
+
+def _relaunches(calls: Path, runner: Path) -> list[str]:
+    """The relaunches the sudo double logged: each ``sudo -n ... -File <runner> ...`` call."""
+    if not calls.exists():
+        return []
+    return [call for call in calls.read_text(encoding="utf-8").splitlines() if f" -File {runner} " in f"{call} "]
+
+
+@pytest.mark.local_only
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32", reason="the sudo double needs a POSIX host")
+@pytest.mark.skipif(RUNNING_AS_ROOT, reason="the runner skips elevation when already root")
+def test_a_runner_packed_to_elevate_relaunches_once_without_the_switch(tmp_path: Path) -> None:
+    """``pwshpy pack --elevate``: started without -PwshPyElevate, the .ps1 relaunches under sudo by itself
+    and the script's exit code comes back. The sudo double runs the relaunch as this account (as a
+    sudoers runas_default other than root would), so only the relaunch's own marker keeps it from asking
+    sudo again and again: exactly one relaunch."""
+    runner, marker, calls, environment = _packed_to_elevate(tmp_path, grant=True)
+    result = _run(runner, "a b", env=environment)
+    assert result.returncode == 9, result.stdout + result.stderr
+    assert marker.exists(), "the packed script never ran: " + result.stderr
+    assert "argv:['a b']" in result.stdout, result.stdout
+    relaunches = _relaunches(calls, runner)
+    assert len(relaunches) == 1, relaunches
+
+
+@pytest.mark.local_only
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32", reason="the sudo double needs a POSIX host")
+@pytest.mark.skipif(RUNNING_AS_ROOT, reason="the runner skips elevation when already root")
+def test_a_runner_packed_to_elevate_is_declined_like_the_switch(tmp_path: Path) -> None:
+    """A refused sudo for a .ps1 packed with --elevate is the same exit 77 as -PwshPyElevate."""
+    runner, marker, _, environment = _packed_to_elevate(tmp_path, grant=False)
+    result = _run(runner, env=environment)
+    assert result.returncode == 77, result.stdout + result.stderr
+    assert "pwshpy: elevation declined" in result.stderr
+    assert not marker.exists(), "the packed script ran although sudo refused"
+
+
+@pytest.mark.local_only
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32", reason="the sudo double needs a POSIX host")
+@pytest.mark.skipif(RUNNING_AS_ROOT, reason="the runner skips elevation when already root")
+@pytest.mark.parametrize("switch", ["-PwshPyHelp", "-PwshPyInfo"])
+def test_help_and_info_of_a_runner_packed_to_elevate_never_elevate(tmp_path: Path, switch: str) -> None:
+    """-PwshPyHelp and -PwshPyInfo need no elevation, also in a .ps1 packed with --elevate; the manifest
+    says the runner elevates by default."""
+    runner, marker, calls, environment = _packed_to_elevate(tmp_path, grant=True)
+    result = _run(runner, switch, env=environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not calls.exists(), f"sudo was called for {switch}: " + calls.read_text(encoding="utf-8")
+    assert not marker.exists(), f"the packed script ran for {switch}"
+    if switch == "-PwshPyInfo":
+        assert "elevate    : yes (relaunches itself elevated first)" in result.stdout.splitlines(), result.stdout
+
+
+@pytest.mark.parametrize("elevate", [False, True], ids=["default", "elevate"])
+def test_info_names_whether_the_runner_elevates_by_default(tmp_path: Path, elevate: bool) -> None:
+    """-PwshPyInfo shows the elevation default the pack recorded."""
+    entry = tmp_path / "app.py"
+    entry.write_text("print('hi')\n")
+    manifest = pack_script(entry, options=PackOptions(elevate=elevate))
+    result = _run(Path(manifest.output_path), "-PwshPyInfo", env=_isolated_cache(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = (
+        "elevate    : yes (relaunches itself elevated first)"
+        if elevate
+        else "elevate    : no (only with -PwshPyElevate)"
+    )
+    assert expected in result.stdout.splitlines(), result.stdout
+
+
 @pytest.mark.local_only
 @pytest.mark.os_posix
 @pytest.mark.skipif(sys.platform == "win32", reason="the sudo double needs a POSIX host")
@@ -1039,7 +1125,20 @@ def test_the_posix_relaunch_starts_root_pwsh_with_roots_own_home(tmp_path: Path)
     host = str(Path(_PWSH).resolve())
     uv = tmp_path / "rec" / "bin" / "uv"
     probe = " ".join([*prefix, host, "-NoProfile", "-NonInteractive", "-Command", "exit 0"])
-    relaunch = " ".join([*prefix, host, "-NoProfile", "-File", str(runner), _NEVER_INSTALL_UV, "-PwshPyUv", str(uv)])
+    # -PwshPyRelaunched marks the child as the relaunch, which then never relaunches again.
+    relaunch = " ".join(
+        [
+            *prefix,
+            host,
+            "-NoProfile",
+            "-File",
+            str(runner),
+            "-PwshPyRelaunched",
+            _NEVER_INSTALL_UV,
+            "-PwshPyUv",
+            str(uv),
+        ]
+    )
     assert logged == [probe, "-v", "-n -v", relaunch], logged
     assert result.returncode == 0, result.stdout + result.stderr
     base = _root_home().rstrip("/")

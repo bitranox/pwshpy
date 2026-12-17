@@ -35,13 +35,13 @@ _FULL_TEMPLATE = (
     "@@PWSHPY_PAYLOAD_B64@@|@@PWSHPY_PAYLOAD_SHA256@@|@@PWSHPY_ENTRY@@|"
     "@@PWSHPY_UV_ARGS@@|@@PWSHPY_FILE_HASHES@@|@@PWSHPY_SHIM@@|@@PWSHPY_ARGV_ENV@@|"
     "@@PWSHPY_CWD_ENV@@|@@PWSHPY_UV_ARGS_RELATIVE@@|@@PWSHPY_PYTHON_REQUEST@@|"
-    "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@"
+    "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@|@@PWSHPY_ELEVATE@@"
 )
 
 _SH_TEMPLATE = (
     "@@PWSHPY_PAYLOAD_B64@@|@@PWSHPY_PAYLOAD_SHA256@@|@@PWSHPY_ENTRY@@|@@PWSHPY_UV_ARGS@@|@@PWSHPY_FILE_HASHES@@|"
     "@@PWSHPY_SHIM@@|@@PWSHPY_ARGV_ENV@@|@@PWSHPY_CWD_ENV@@|@@PWSHPY_UV_ARGS_ANCHORED@@|@@PWSHPY_PYTHON_REQUEST@@|"
-    "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@"
+    "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@|@@PWSHPY_ELEVATE@@"
 )
 
 
@@ -193,6 +193,7 @@ def test_render_runner_substitutes_every_placeholder() -> None:
         "PWSHPY_PACK_UV_PATH",
         "$false",
         "PWSHPY_PACK_CALLER",
+        "$false",
     ]
 
 
@@ -205,6 +206,7 @@ def test_render_runner_substitutes_every_placeholder() -> None:
         "@@PWSHPY_UV_PATH_ENV@@",
         "@@PWSHPY_GIT_SOURCE@@",
         "@@PWSHPY_CALLER_ENV@@",
+        "@@PWSHPY_ELEVATE@@",
     ],
 )
 def test_render_runner_rejects_a_template_missing_a_placeholder(placeholder: str) -> None:
@@ -258,8 +260,10 @@ def test_render_posix_runner_substitutes_its_placeholders() -> None:
         uv_path_env,
         git,
         caller,
+        elevate,
     ) = rendered.split("|")
     assert caller == "PWSHPY_PACK_CALLER"
+    assert elevate == "0"
     assert shlex.split(request) == [">=3.11"]
     assert git == "'0'"
     assert [payload, sha, shim, argv_env, cwd_env, path_env, uv_path_env] == [
@@ -285,6 +289,7 @@ def test_render_posix_runner_substitutes_its_placeholders() -> None:
         "@@PWSHPY_UV_PATH_ENV@@",
         "@@PWSHPY_GIT_SOURCE@@",
         "@@PWSHPY_CALLER_ENV@@",
+        "@@PWSHPY_ELEVATE@@",
     ],
 )
 def test_render_posix_runner_rejects_a_template_missing_a_placeholder(placeholder: str) -> None:
@@ -703,3 +708,15 @@ def test_the_powershell_runner_carries_the_source_flag_as_a_boolean(source: bool
         _FULL_TEMPLATE, RunnerContent(payload_b64="x", payload_sha256="y", entry="e", has_git_source=source)
     )
     assert rendered.split("|")[12] == ("$true" if source else "$false")
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("elevate", [False, True], ids=["default", "elevate"])
+def test_both_runners_render_the_packed_elevation_default(elevate: bool) -> None:
+    """The elevation default lands as a bare constant each runner reads: ``$true``/``$false`` in the
+    .ps1, ``1``/``0`` in the .sh, never a quoted word that would change the default pack's text."""
+    content = RunnerContent(payload_b64="x", payload_sha256="y", entry="e", elevate=elevate)
+    assert render_runner("@@PWSHPY_ELEVATE@@|" + _FULL_TEMPLATE, content).split("|")[0] == (
+        "$true" if elevate else "$false"
+    )
+    assert render_posix_runner("@@PWSHPY_ELEVATE@@|" + _SH_TEMPLATE, content).split("|")[0] == ("1" if elevate else "0")

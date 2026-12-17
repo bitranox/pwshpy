@@ -102,6 +102,10 @@ _SH_HEREDOC = "__PWSHPY_PAYLOAD_B64__"
 _ENTRY_PREFIX = "$PwshPyEntry = '"
 _SH_ENTRY_PREFIX = "PWSHPY_ENTRY='"
 
+#: The whole line a runner packed with ``elevate`` carries (PowerShell, POSIX); one packed without it,
+#: or by a pwshpy that had no such option, carries neither.
+_ELEVATE_LINES = frozenset({"$PwshPyPackedElevate = $true", "PWSHPY_PACKED_ELEVATE=1"})
+
 
 def pack_script(
     entry: str | Path, dest: str | Path | None = None, *, options: PackOptions = DEFAULT_PACK_OPTIONS
@@ -166,6 +170,7 @@ def pack_script(
         file_hashes=[FileDigest(hashlib.sha256(body).hexdigest(), name) for name, body in sorted(members.items())],
         python_request=extract_requires_python(metadata),
         has_git_source=has_git_source(metadata, options.with_packages),
+        elevate=options.elevate,
     )
     template = _read_template(fmt)
     runner = render_runner(template, content) if fmt is RunnerFormat.PS1 else render_posix_runner(template, content)
@@ -179,6 +184,7 @@ def pack_script(
         uv_args=uv_args,
         external_imports=collected.external,
         has_script_metadata=bool(metadata),
+        elevate=options.elevate,
     )
 
 
@@ -226,6 +232,7 @@ def unpack_script(source: str | Path, dest: str | Path, *, force: bool = False) 
         files=written,
         payload_sha256=hashlib.sha256(payload).hexdigest(),
         payload_bytes=len(payload),
+        elevate=_extract_packed_elevate(text),
     )
 
 
@@ -459,6 +466,18 @@ def _extract_entry_name(text: str) -> str:
                 return ""
             return words[0] if len(words) == 1 else ""
     return ""
+
+
+def _extract_packed_elevate(text: str) -> bool:
+    """Whether a generated runner was packed to elevate itself by default (either format).
+
+    Example:
+        >>> _extract_packed_elevate("x\\nPWSHPY_PACKED_ELEVATE=1\\n")
+        True
+        >>> _extract_packed_elevate("$PwshPyPackedElevate = $false")
+        False
+    """
+    return any(line.strip() in _ELEVATE_LINES for line in text.splitlines())
 
 
 def _extract_zip_members(payload: bytes, target: Path, *, force: bool) -> list[str]:

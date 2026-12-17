@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.20.0] - 2026-12-17
+
 ### Fixed
 
 - A packed runner used whatever uv it found, however old: a uv older than the Python the script needs

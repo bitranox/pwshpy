@@ -3317,7 +3317,8 @@ def _calls(record: Path) -> list[str]:
 def _min_uv_runner(tmp_path: Path, *, min_uv: str, installs: Path | None) -> Path:
     """A .sh runner recording ``min_uv``, no system-wide uv to find, and a local installer stand-in a curl
     double serves: it writes ``installer-ran`` into ``tmp_path`` and copies ``installs`` (when given) to
-    ``$HOME/.local/bin/uv``, where uv's own installer puts uv. Nothing reaches the network."""
+    ``$HOME/.local/bin/uv``, where uv's own installer puts uv. Nothing reaches the network. It prints to
+    stdout as uv's own installer does, so a uv path taken from captured output would carry its text."""
     entry = tmp_path / "app.py"
     entry.write_text("print('never run: uv is a stand-in')\n")
     runner = _pack_sh(entry, tmp_path / "app.sh", min_uv=min_uv)
@@ -3325,7 +3326,11 @@ def _min_uv_runner(tmp_path: Path, *, min_uv: str, installs: Path | None) -> Pat
     assert text.count(str(_SYSTEM_WIDE_UV)) == 1
     runner.write_text(text.replace(str(_SYSTEM_WIDE_UV), str(tmp_path / "no-system-uv")), encoding="utf-8")
     installer = tmp_path / "local-uv-install.sh"
-    script = f": > '{tmp_path / 'installer-ran'}'\n"
+    script = (
+        f": > '{tmp_path / 'installer-ran'}'\n"
+        "echo 'downloading uv 99.0.0 (x86_64-unknown-linux-gnu)'\n"
+        'echo "everything\'s installed!"\n'
+    )
     if installs is not None:
         script += f'mkdir -p "$HOME/.local/bin"\ncp -p "{installs}" "$HOME/.local/bin/uv"\n'
     installer.write_text(script, encoding="utf-8")

@@ -6839,6 +6839,9 @@ def _min_uv_runner(tmp_path: Path, *, min_uv: str, installs: Path | None) -> Pat
     ``.local/bin`` of the run's home (``$HOME`` on POSIX, ``%USERPROFILE%`` on Windows), where uv's own
     installer puts uv. On POSIX a curl double serves it and no system-wide uv is found; on Windows it
     replaces the download. Nothing reaches the network.
+
+    It prints to stdout as uv's own installer does ("downloading uv ...", "everything's installed!"):
+    a silent stand-in let a runner pass whose uv path came back with the installer's text mixed in.
     """
     entry = tmp_path / "app.py"
     entry.write_text("print('never run: uv is a stand-in')\n")
@@ -6846,7 +6849,11 @@ def _min_uv_runner(tmp_path: Path, *, min_uv: str, installs: Path | None) -> Pat
     marker = tmp_path / "installer-ran"
     if sys.platform == "win32":
         installer = tmp_path / "local-uv-install.ps1"
-        lines = [f"New-Item -ItemType File -Force -Path {ps_literal(marker)} | Out-Null"]
+        lines = [
+            f"New-Item -ItemType File -Force -Path {ps_literal(marker)} | Out-Null",
+            f"Write-Output 'downloading uv {_CURRENT_UV} (x86_64-pc-windows-msvc)'",
+            'Write-Output "everything\'s installed!"',
+        ]
         if installs is not None:
             target = "(Join-Path $env:USERPROFILE '.local\\bin')"
             lines.append(f"New-Item -ItemType Directory -Force -Path {target} | Out-Null")
@@ -6855,7 +6862,11 @@ def _min_uv_runner(tmp_path: Path, *, min_uv: str, installs: Path | None) -> Pat
         _with_local_uv_installer(runner, installer)
         return runner
     installer = tmp_path / "local-uv-install.sh"
-    script = f": > '{marker}'\n"
+    script = (
+        f": > '{marker}'\n"
+        f"echo 'downloading uv {_CURRENT_UV} (x86_64-unknown-linux-gnu)'\n"
+        'echo "everything\'s installed!"\n'
+    )
     if installs is not None:
         script += f'mkdir -p "$HOME/.local/bin"\ncp -p "{installs}" "$HOME/.local/bin/uv"\n'
     installer.write_text(script, encoding="utf-8")
@@ -6958,9 +6969,9 @@ def test_no_install_uv_runs_a_uv_at_the_minimum_without_updating_it(tmp_path: Pa
 
 
 def test_a_uv_its_self_update_cannot_bring_up_is_replaced_by_a_fresh_install(tmp_path: Path) -> None:
-    """A uv that refuses `uv self update` (installed by a package manager, as the field's pip uv in
-    Python39\\Scripts) and stays old: one line names the failure, uv's installer runs, and the uv it
-    installed runs the script, never the old one."""
+    """A uv that refuses `uv self update` (one a package manager installed, or a uv.exe copied by hand,
+    which has no install receipt) and stays old: one line names the failure, uv's installer runs, and the
+    uv it installed runs the script, never the old one, though the installer prints as it goes."""
     old, old_record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV)
     fresh, fresh_record = _versioned_uv(tmp_path / "staged-bin", version=_CURRENT_UV)
     runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=fresh)

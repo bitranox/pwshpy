@@ -6,6 +6,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- A `.ps1` runner packed with a minimum uv stopped with exit code 1 right after installing a current
+  uv for a found uv that was too old and refused `uv self update` (a uv.exe copied by hand, or one a
+  package manager installed): uv's installer printed its lines into the value the runner took as the
+  path of the new uv, so starting it failed with "not recognized as the name of a cmdlet". The
+  installer's lines now go to the console. Installing uv when none is found was not affected, nor was
+  the `.sh` runner.
+
 ## [1.20.0] - 2026-12-17
 
 ### Fixed

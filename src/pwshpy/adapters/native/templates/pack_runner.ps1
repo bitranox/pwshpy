@@ -1291,7 +1291,10 @@ function Install-PwshPyUv {
         $installer = Join-Path ([IO.Path]::GetTempPath()) ('uv-install-' + [Guid]::NewGuid().ToString('N') + '.ps1')
         Invoke-RestMethod -Uri 'https://astral.sh/uv/install.ps1' -UseBasicParsing -OutFile $installer
         try {
-            & (Get-PwshPyHostPath) -NoProfile -ExecutionPolicy Bypass -File $installer
+            # The installer's lines go to the console, never into this function's output: a caller
+            # that takes a value from its own pipeline (Resolve-PwshPyCurrentUv returns the uv path)
+            # would otherwise get "downloading uv ... everything's installed!" in front of the path.
+            & (Get-PwshPyHostPath) -NoProfile -ExecutionPolicy Bypass -File $installer | Out-Host
         } finally {
             Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
         }
@@ -1305,12 +1308,14 @@ function Install-PwshPyUv {
         $uvHome = Get-PwshPyUvHome
         $installerFile = Get-PwshPyPosixUvInstaller -Url $url -UvHome $uvHome
         $directory = Split-Path -Parent $installerFile
-        # As the download: as root with nothing of the caller's environment, under umask 022.
+        # As the download: as root with nothing of the caller's environment, under umask 022. The
+        # installer's lines go to the console, as on Windows above. $LASTEXITCODE below is still the
+        # installer's: Out-Host is no native command.
         if ($PwshPyRootPath) {
             $homeValue = if ($uvHome) { $uvHome } else { '/' }
-            & env -i "HOME=$homeValue" "PATH=$env:PATH" /bin/sh -c 'umask 022 && exec /bin/sh "$1"' sh $installerFile
+            & env -i "HOME=$homeValue" "PATH=$env:PATH" /bin/sh -c 'umask 022 && exec /bin/sh "$1"' sh $installerFile | Out-Host
         } else {
-            & /bin/sh $installerFile
+            & /bin/sh $installerFile | Out-Host
         }
         $installed = $LASTEXITCODE
         Clear-PwshPyUvInstaller -Path $installerFile -Directory $directory

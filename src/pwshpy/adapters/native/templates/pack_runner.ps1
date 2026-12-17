@@ -1889,6 +1889,53 @@ function Get-PwshPyMappedUncPath {
     return ([string]$drive.DisplayRoot).TrimEnd('\') + $rest
 }
 
+function Invoke-PwshPyRelayedProgram {
+    param([string] $FilePath, [string[]] $ArgumentList, [string] $StdoutPath, [string] $StderrPath)
+
+    # Runs the program with its stdout and stderr copied byte for byte into the relay files, every
+    # read written through at once, and returns its exit code. Not PowerShell's own redirection: under
+    # pwsh 7 a native command's redirected output reached the files only when it exited, and Windows
+    # PowerShell 5.1 decoded it with the console code page (a UTF-8 'ae' umlaut arrived as two OEM
+    # characters) and, under 'Stop', ended the run at the first stderr line (all measured). Its stdin
+    # is not redirected, so it stays this child's console. The relay files are created once the
+    # program started, so a start that fails leaves no .out, as a refused runner does.
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $FilePath
+    # ArgumentList passes each word as it is where it exists (.NET Core, pwsh 7); the .NET Framework
+    # under Windows PowerShell 5.1 has only the flat command line.
+    if ($null -ne $startInfo.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $ArgumentList) { $startInfo.ArgumentList.Add($argument) }
+    } else {
+        $startInfo.Arguments = Join-PwshPyCommandLine -Arguments $ArgumentList
+    }
+    $startInfo.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    try {
+        $process = [System.Diagnostics.Process]::Start($startInfo)
+    } catch {
+        Write-PwshPyFailure "pwshpy: the elevated child failed before running the script: cannot start ${FilePath}: $($_.Exception.Message)"
+        exit 70
+    }
+    # A buffer of one byte writes every read through to the file, so the parent sees it at once.
+    $share = [IO.FileShare]'ReadWrite, Delete'
+    $out = New-Object IO.FileStream($StdoutPath, [IO.FileMode]::Create, [IO.FileAccess]::Write, $share, 1)
+    $err = New-Object IO.FileStream($StderrPath, [IO.FileMode]::Create, [IO.FileAccess]::Write, $share, 1)
+    try {
+        $copies = [Threading.Tasks.Task[]]@(
+            $process.StandardOutput.BaseStream.CopyToAsync($out),
+            $process.StandardError.BaseStream.CopyToAsync($err)
+        )
+        $process.WaitForExit()
+        [Threading.Tasks.Task]::WaitAll($copies)
+    } finally {
+        $out.Dispose()
+        $err.Dispose()
+    }
+    return $process.ExitCode
+}
+
 function Get-PwshPyRelayReader {
     param([string] $Path, [bool] $ToError)
 
@@ -2680,14 +2727,14 @@ try {
     }
 
     if ($PwshPyRelay) {
-        # Elevated child: stream to the relay files the parent replays, then hand back the code.
-        # Under 'Stop', Windows PowerShell 5.1 turns the first line a native program writes to a
-        # redirected stderr into a terminating error: the run stopped there, losing that line and
-        # everything after it, and exited 1 (measured). The child exits right after, so nothing
-        # else runs under 'Continue'.
-        $ErrorActionPreference = 'Continue'
-        . (ConvertTo-PwshPyNativeCall -FilePath $PwshPyUv -ArgumentList $PwshPyRunArgs -StdoutPath "$PwshPyRelay.out" -StderrPath "$PwshPyRelay.err")
-        exit $LASTEXITCODE
+        # Elevated child: stream to the relay files the parent prints while this runs, then hand back
+        # the code. Python writes its stdout to a file or pipe in blocks, so without this a script's
+        # print() output reached the parent only when the script ended (measured); one the caller set
+        # either way is left as it is.
+        if ($null -eq [Environment]::GetEnvironmentVariable('PYTHONUNBUFFERED')) {
+            Set-Item -LiteralPath 'Env:PYTHONUNBUFFERED' -Value '1'
+        }
+        exit (Invoke-PwshPyRelayedProgram -FilePath $PwshPyUv -ArgumentList $PwshPyRunArgs -StdoutPath "$PwshPyRelay.out" -StderrPath "$PwshPyRelay.err")
     }
 
     . (ConvertTo-PwshPyNativeCall -FilePath $PwshPyUv -ArgumentList $PwshPyRunArgs)

@@ -19,6 +19,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   never drawn over.
 - The elevated child's own window starts minimized, since everything it prints comes back through the
   calling window.
+- The elevated child runs the script with `PYTHONUNBUFFERED=1` (unless the variable is already set), so
+  what the script prints shows in the calling window as it prints it, not when it ends.
+- The elevated child copies the script's stdout and stderr to the calling window byte for byte instead
+  of through PowerShell's own redirection: under Windows PowerShell 5.1 UTF-8 output no longer comes
+  back as OEM code page characters (an umlaut turned into two), and under pwsh 7 it no longer arrives
+  only when the script exits.
 
 ### Fixed
 

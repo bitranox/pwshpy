@@ -2002,6 +2002,107 @@ def test_an_elevated_child_whose_script_writes_stderr_relays_everything(tmp_path
     assert "early-stderr" in result.stderr, result.stderr
 
 
+#: A script that prints without flushing, waits for the test, then writes a non-ASCII line on each
+#: stream as raw UTF-8 bytes, so the bytes the parent prints do not depend on the interpreter's encoding.
+_ENTRY_PRINTING_WHILE_IT_WAITS = """import os
+import sys
+import time
+from pathlib import Path
+
+print("unbuffered=" + str(os.environ.get("PYTHONUNBUFFERED")))
+print("first-print")
+go = Path(os.environ["PWSHPY_TEST_GO"])
+deadline = time.monotonic() + 180
+while not go.exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+sys.stdout.buffer.write("second-print \\N{LATIN SMALL LETTER A WITH DIAERESIS}\\n".encode())
+sys.stderr.buffer.write("stderr-line \\N{LATIN SMALL LETTER A WITH DIAERESIS}\\n".encode())
+"""
+
+
+def _utf8_console_call(stand_in: Path) -> list[str]:
+    """The argv that runs ``stand_in`` with -PwshPyElevate from a caller whose console writes UTF-8.
+
+    The caller's console encoding decides how the parent's own output reaches the test (on Windows
+    a piped console writes the OEM code page), which is not what these tests look at.
+    """
+    assert _PWSH is not None
+    quoted = "'" + str(stand_in).replace("'", "''") + "'"
+    command = (
+        "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
+        f"& {quoted} {_NEVER_INSTALL_UV} -PwshPyElevate; exit $LASTEXITCODE"
+    )
+    return [_PWSH, "-NoProfile", "-NonInteractive", "-Command", command]
+
+
+def test_an_elevated_script_s_unflushed_print_reaches_the_caller_while_it_runs(tmp_path: Path) -> None:
+    """What the script prints shows in the caller's window while it runs, byte for byte.
+
+    Python writes its stdout to a file in blocks, so a print() of the elevated script reached the
+    parent only when the script ended, however often the parent read the relay file (measured on
+    Windows with pwsh 7); the child now sets PYTHONUNBUFFERED=1 for the script when nobody set it.
+    The relay copies the bytes as they are: Windows PowerShell 5.1's own redirection decoded them
+    with the child console's code page, so a UTF-8 'ae' umlaut came back as two OEM characters. The
+    script here waits for the test, which lets it go on only after the parent printed its first line.
+    """
+    entry = tmp_path / "waits.py"
+    entry.write_text(_ENTRY_PRINTING_WHILE_IT_WAITS, encoding="utf-8")
+    manifest = pack_script(entry)
+    stand_in = _whole_runner_stand_in(Path(manifest.output_path), tmp_path / "stand_in.ps1")
+    go = tmp_path / "go"
+    env = {**os.environ, **_isolated_cache(tmp_path), "PWSHPY_TEST_GO": str(go)}
+    env.pop("PYTHONUNBUFFERED", None)
+    env["PATH"] = os.pathsep.join([str(_UvLocation.directory), env.get("PATH", "")])
+    process = subprocess.Popen(  # noqa: S603 - fixed argv from a resolved interpreter path
+        _utf8_console_call(stand_in),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        env=env,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+    stdout = bytearray()
+    stderr_bytes = bytearray()
+    readers = (_pump(process.stdout, stdout), _pump(process.stderr, stderr_bytes))
+    try:
+        # Well inside the script's own wait, so output that only comes at its end cannot pass.
+        early = _wait_for(stdout, b"first-print", 90)
+        go.write_text("go\n", encoding="utf-8")
+        process.wait(timeout=120)
+    finally:
+        go.write_text("go\n", encoding="utf-8")
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    for reader in readers:
+        reader.join(timeout=10)
+    text = stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+    stderr = stderr_bytes.decode("utf-8", "replace").replace("\r\n", "\n")
+    assert early, f"the script's print reached the caller only at its end; stdout={text!r} stderr={stderr!r}"
+    assert process.returncode == 0, text + stderr
+    assert "unbuffered=1\n" in text, text
+    assert "second-print \N{LATIN SMALL LETTER A WITH DIAERESIS}\n" in text, text
+    assert "stderr-line \N{LATIN SMALL LETTER A WITH DIAERESIS}\n" in stderr, stderr
+
+
+_ENTRY_PRINTING_ITS_UNBUFFERED_SETTING = """import os
+
+print("unbuffered=" + str(os.environ.get("PYTHONUNBUFFERED")))
+"""
+
+
+def test_an_elevated_child_keeps_a_pythonunbuffered_the_caller_set(tmp_path: Path) -> None:
+    """The child sets PYTHONUNBUFFERED only where the caller left it unset; a value of theirs stays."""
+    entry = tmp_path / "setting.py"
+    entry.write_text(_ENTRY_PRINTING_ITS_UNBUFFERED_SETTING, encoding="utf-8")
+    manifest = pack_script(entry)
+    env = {**_isolated_cache(tmp_path), "PYTHONUNBUFFERED": "7"}
+    result = _run_whole_runner_elevated(tmp_path, Path(manifest.output_path), env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "unbuffered=7" in result.stdout, result.stdout + result.stderr
+
+
 #: The relaunch's working-directory line, and what a test puts in its place to start the elevated child
 #: where Windows starts it instead: System32 (/ off Windows, where .NET reports no system directory).
 _CHILD_WORKING_DIRECTORY = "$startInfo.WorkingDirectory = $callerDirectory"

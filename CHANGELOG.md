@@ -6,6 +6,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Docs
+
+- The `using-pwsh` skill: corrections and additions from field reports, matching its twin in the
+  bitranox-skills marketplace (12.12.0). Plugin 1.17.1.
+
 ## [1.17.0] - 2026-12-13
 
 ### Changed

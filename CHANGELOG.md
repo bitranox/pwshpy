@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-17
+
 ### Changed
 
 - A packed `.ps1` that relaunches itself elevated on Windows (`-PwshPyElevate`, `pwshpy pack --elevate`)

@@ -4193,7 +4193,8 @@ def test_the_windows_data_home_is_the_known_folder_not_appdata(tmp_path: Path) -
     assert lines["cache"] == lines["knownlocal"], lines
 
 
-#: A key uv refuses to parse: a uv.toml holding it fails every uv call that reads it (exit 2, naming it).
+#: A key with no value is not TOML, so a uv.toml holding it fails every uv call that reads it (exit 2, quoting
+#: the line). A valid but unknown key is no use here: uv 0.13.15 only warns about one and exits 0.
 _PLANTED_UV_KEY = "pwshpy-planted-key"
 
 
@@ -4208,7 +4209,7 @@ def test_an_elevated_run_reads_no_uv_configuration_file(
 ) -> None:
     """[A2] (user decision: ignore all uv config): a uv.toml can name a cache directory, an index or a
     Python download mirror, so an elevated run passes --no-config to every uv call. The planted config
-    holds a key uv refuses, so reading it fails the run with no side effect; the control shows uv reads
+    is not valid TOML, so reading it fails the run with no side effect; the control shows uv reads
     it. System scope: XDG_CONFIG_DIRS/uv (POSIX), or on Windows %SYSTEMDRIVE%\\ProgramData\\uv, which is
     where uv 0.13 looks (measured: PROGRAMDATA and ALLUSERSPROFILE change nothing). User scope:
     XDG_CONFIG_HOME/uv (POSIX), or APPDATA\\uv (Windows, which the probe environment already points at
@@ -4227,7 +4228,7 @@ def test_an_elevated_run_reads_no_uv_configuration_file(
     else:
         config_root = data_home(tmp_path)
     (config_root / "uv").mkdir(parents=True, exist_ok=True)
-    (config_root / "uv" / "uv.toml").write_text(f"{_PLANTED_UV_KEY} = 1\n", encoding="utf-8")
+    (config_root / "uv" / "uv.toml").write_text(f"{_PLANTED_UV_KEY}\n", encoding="utf-8")
     result = _run_with_path(tmp_path, runner, path_first=head, env=probe, cwd=_clean_cwd(tmp_path))
     if config_read:
         assert result.returncode == 2 and _PLANTED_UV_KEY in result.stderr, result.stdout + result.stderr

@@ -2016,7 +2016,8 @@ def test_as_root_the_python_is_found_for_the_scripts_requires_python(tmp_path: P
         assert not found.exists()
 
 
-#: A key uv refuses to parse: a uv.toml holding it fails every uv call that reads it (exit 2, naming it).
+#: A key with no value is not TOML, so a uv.toml holding it fails every uv call that reads it (exit 2, quoting
+#: the line). A valid but unknown key is no use here: uv 0.13.15 only warns about one and exits 0.
 _PLANTED_UV_KEY = "pwshpy-planted-key"
 
 
@@ -2027,14 +2028,14 @@ def test_as_root_no_uv_configuration_file_is_read(
     tmp_path: Path, shell_id: str, shell: list[str], scope: str, as_root: bool
 ) -> None:
     """[A2] (user decision: ignore all uv config): a uv.toml can name a cache directory, an index or a
-    Python download mirror, so a root run passes --no-config to every uv call. The planted config holds
-    a key uv refuses, so reading it fails the run with no side effect; the control shows uv reads it
+    Python download mirror, so a root run passes --no-config to every uv call. The planted config is
+    not valid TOML, so reading it fails the run with no side effect; the control shows uv reads it
     (system: XDG_CONFIG_DIRS, user: XDG_CONFIG_HOME)."""
     _needs_managed_python()
     runner, uv = _python_runner(tmp_path, as_root=as_root)
     config_root = tmp_path / f"config-{scope}"
     (config_root / "uv").mkdir(parents=True)
-    (config_root / "uv" / "uv.toml").write_text(f"{_PLANTED_UV_KEY} = 1\n", encoding="utf-8")
+    (config_root / "uv" / "uv.toml").write_text(f"{_PLANTED_UV_KEY}\n", encoding="utf-8")
     variable = "XDG_CONFIG_DIRS" if scope == "system" else "XDG_CONFIG_HOME"
     environment = {**_trust_env(tmp_path, uv.parent), variable: str(config_root)}
     result = _run_in(shell, runner, "--pwshpy-no-install-uv", env=environment, cwd=_work_dir(tmp_path))

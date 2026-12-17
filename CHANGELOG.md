@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.20.1] - 2026-12-17
+
 ### Fixed
 
 - A `.ps1` runner packed with a minimum uv stopped with exit code 1 right after installing a current

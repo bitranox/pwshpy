@@ -6,6 +6,20 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- A packed `.ps1` that relaunches itself elevated on Windows (`-PwshPyElevate`, `pwshpy pack --elevate`)
+  prints the elevated child's output while the child runs, instead of all at once after it exited: a
+  long install no longer leaves the calling window blank until the end. Notices and the script's
+  stderr still go to stderr, its stdout to stdout, and a child that stops before writing anything
+  still gets its `produced no output` line.
+- While the elevated child writes nothing new for about a second, the calling window shows an ASCII
+  spinner (`|`, `/`, `-`, `\`) at the start of an empty line, erased before the next text. Only on a
+  console: output redirected to a file or a pipe never contains it, and a line the script left open is
+  never drawn over.
+- The elevated child's own window starts minimized, since everything it prints comes back through the
+  calling window.
+
 ## [1.18.0] - 2026-12-17
 
 ### Added

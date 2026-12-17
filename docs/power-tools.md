@@ -451,14 +451,19 @@ Details worth knowing:
   be an executable on the share, running as administrator. The child reaches a share with your
   account's own credentials, so a drive mapped with `net use /user:...` does not carry over: a UNC
   directory your account cannot open stops with exit code 70, and a runner there cannot start either.
-  Its own console window closes when it exits, so everything it has to say comes back through the parent: the script's stdout and stderr
+  Its own console window starts minimized and closes when it exits, so everything it has to say comes back through the parent,
+  printed while the child runs (the parent reads the child's relay files ten times a second): the script's stdout and stderr
   on the parent's stdout and stderr, and an error it hits before the script starts (a corrupt
   payload, a cache it cannot write, an error the `uv` installer throws) as a `pwshpy: the elevated child failed before running the
   script: <error>` line on stderr with exit code 70. A `uv` that is still missing or refused after
   that exits 127, as in a direct run, and a script that itself exits 70 gives the same code: the
   stderr line is what tells them apart. Only a child stopped before it can run a line of the runner (a
   Group Policy execution policy, a closed window) leaves nothing to relay; then the parent prints a
-  `pwshpy: the elevated child produced no output` line and exits with the child's code.
+  `pwshpy: the elevated child produced no output` line and exits with the child's code. While nothing
+  new arrives for about a second, a parent writing to a console shows an ASCII spinner (`|`, `/`, `-`,
+  `\`) at the start of an empty line and erases it before the next text; it never draws over a line
+  the script left open, and output redirected to a file or a pipe never gets one. Stopped with Ctrl+C,
+  the parent says the elevated child keeps running in its own window.
 - **An elevated run only runs a uv no other account can modify.** Run with an administrator token,
   as SYSTEM (a scheduled task) or as root, the runner executes uv with those rights, so a `uv` that
   another account can replace would hand that account the machine. What decides is who can write the

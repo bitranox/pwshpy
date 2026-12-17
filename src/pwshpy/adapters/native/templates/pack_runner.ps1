@@ -1889,6 +1889,158 @@ function Get-PwshPyMappedUncPath {
     return ([string]$drive.DisplayRoot).TrimEnd('\') + $rest
 }
 
+function Get-PwshPyRelayReader {
+    param([string] $Path, [bool] $ToError)
+
+    # One relay file the elevated child writes while the parent reads it: where it is, how far it has
+    # been read, the decoder holding a character cut across two reads, and what was seen of it (the
+    # post-exit diagnosis tells a missing file from an empty one).
+    return @{ Path = $Path; ToError = $ToError; Position = [long]0; Decoder = $null; Seen = $false; HasText = $false }
+}
+
+function Get-PwshPyRelayEncoding {
+    param([byte[]] $Bytes, [int] $Count, [bool] $Final)
+
+    # The encoding of a relay file from its first bytes, and the length of its byte order mark:
+    # Windows PowerShell 5.1's redirection writes UTF-16LE with a BOM, pwsh 7 and the child's own
+    # failure text UTF-8 without one. $null while the bytes so far could still be the start of a BOM
+    # (a read can end inside one); the last read decides with what there is.
+    if ($Count -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) { return @([Text.Encoding]::Unicode, 2) }
+    if ($Count -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) { return @([Text.Encoding]::BigEndianUnicode, 2) }
+    if ($Count -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { return @((New-Object Text.UTF8Encoding $false), 3) }
+    if (-not $Final) {
+        if ($Count -eq 0) { return $null }
+        if ($Count -eq 1 -and ($Bytes[0] -eq 0xFF -or $Bytes[0] -eq 0xFE -or $Bytes[0] -eq 0xEF)) { return $null }
+        if ($Count -eq 2 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB) { return $null }
+    }
+    return @((New-Object Text.UTF8Encoding $false), 0)
+}
+
+function Read-PwshPyRelayText {
+    param([hashtable] $Reader, [bool] $Final)
+
+    # The text the child added to its relay file since the last call, '' when there is none yet. The
+    # file is opened for each read and closed again, sharing read, write and delete, so the child can
+    # create, append to and truncate it at any time; a file not there yet is simply nothing yet. The
+    # decoder is kept between reads, so a character split across two reads (two of UTF-16LE's bytes,
+    # three of a UTF-8 sequence) arrives whole; the last read ($Final, after the child exited) flushes it.
+    try {
+        $stream = [IO.File]::Open($Reader.Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    } catch [IO.FileNotFoundException] {
+        return ''
+    } catch [IO.DirectoryNotFoundException] {
+        return ''
+    } catch [IO.IOException] {
+        # Held by the writer in a way that keeps readers out for the moment: try again next time.
+        if ($Final) { throw }
+        return ''
+    }
+    try {
+        $Reader.Seen = $true
+        $length = $stream.Length
+        # Shorter than what was read already: the child rewrote the file, so it starts over, BOM included.
+        if ($length -lt $Reader.Position) {
+            $Reader.Position = [long]0
+            $Reader.Decoder = $null
+        }
+        $count = [int]($length - $Reader.Position)
+        $bytes = New-Object byte[] $count
+        $read = 0
+        if ($count -gt 0) {
+            [void]$stream.Seek($Reader.Position, [IO.SeekOrigin]::Begin)
+            while ($read -lt $count) {
+                $chunk = $stream.Read($bytes, $read, $count - $read)
+                if ($chunk -le 0) { break }
+                $read += $chunk
+            }
+        }
+    } finally {
+        $stream.Dispose()
+    }
+    $offset = 0
+    if ($null -eq $Reader.Decoder) {
+        $detected = Get-PwshPyRelayEncoding -Bytes $bytes -Count $read -Final $Final
+        # Too few bytes to tell the encoding: leave them in the file for the next read.
+        if ($null -eq $detected) { return '' }
+        $Reader.Decoder = $detected[0].GetDecoder()
+        $offset = $detected[1]
+    }
+    $Reader.Position += $read
+    $chars = New-Object char[] ($Reader.Decoder.GetCharCount($bytes, $offset, $read - $offset, $Final))
+    $decoded = $Reader.Decoder.GetChars($bytes, $offset, $read - $offset, $chars, 0, $Final)
+    if ($decoded -eq 0) { return '' }
+    $Reader.HasText = $true
+    return (New-Object string ($chars, 0, $decoded))
+}
+
+function Get-PwshPyRelaySpinner {
+    # What the parent shows while the elevated child writes nothing new: a spinner frame at the start
+    # of an empty console line, so a long silent step (uv installing a dependency) does not look hung.
+    # Only on a console: redirected stdout is someone's data, and a frame there would corrupt it.
+    # Text the parent prints moves the cursor, so it tracks whether the last character it wrote to the
+    # console ended a line; a line the script left open is never drawn over.
+    return @{
+        Enabled = -not [Console]::IsOutputRedirected
+        ErrorOnConsole = -not [Console]::IsErrorRedirected
+        AtLineStart = $true
+        Shown = $false
+        Frame = -1
+        Quiet = [Diagnostics.Stopwatch]::StartNew()
+    }
+}
+
+function Show-PwshPyRelaySpinner {
+    param([hashtable] $Spinner)
+
+    # After about a second without new text, one ASCII frame (| / - \) every 200 ms, written over the
+    # previous one with a carriage return.
+    if (-not $Spinner.Enabled -or -not $Spinner.AtLineStart) { return }
+    $elapsed = $Spinner.Quiet.ElapsedMilliseconds
+    if ($elapsed -lt 1000) { return }
+    $frame = [int][Math]::Floor(($elapsed - 1000) / 200) % 4
+    if ($Spinner.Shown -and $frame -eq $Spinner.Frame) { return }
+    [Console]::Out.Write("`r" + '|/-\'[$frame])
+    [Console]::Out.Flush()
+    $Spinner.Shown = $true
+    $Spinner.Frame = $frame
+}
+
+function Hide-PwshPyRelaySpinner {
+    param([hashtable] $Spinner)
+
+    # Erases the frame and leaves the cursor at the start of the line, where the next text goes.
+    if (-not $Spinner.Shown) { return }
+    [Console]::Out.Write("`r `r")
+    [Console]::Out.Flush()
+    $Spinner.Shown = $false
+    $Spinner.Frame = -1
+}
+
+function Write-PwshPyRelayStep {
+    param([hashtable[]] $Readers, [hashtable] $Spinner, [bool] $Final)
+
+    # Prints what the child added to each relay file since the last step, each where it went before
+    # the relay was live: the script's stdout to stdout, the notices and its stderr to stderr. Notices
+    # first within a step: they were written before the script started.
+    $wrote = $false
+    foreach ($reader in $Readers) {
+        $text = Read-PwshPyRelayText -Reader $reader -Final $Final
+        if (-not $text) { continue }
+        Hide-PwshPyRelaySpinner -Spinner $Spinner
+        if ($reader.ToError) { [Console]::Error.Write($text) } else { Write-Host $text -NoNewline }
+        if (-not $reader.ToError -or $Spinner.ErrorOnConsole) {
+            $last = $text[$text.Length - 1]
+            $Spinner.AtLineStart = ($last -eq "`n")
+        }
+        $wrote = $true
+    }
+    if ($wrote) {
+        $Spinner.Quiet.Restart()
+        return
+    }
+    if (-not $Final) { Show-PwshPyRelaySpinner -Spinner $Spinner }
+}
+
 function Invoke-PwshPyElevated {
     param([string[]] $ForwardArgs)
 
@@ -1988,6 +2140,9 @@ function Invoke-PwshPyElevated {
     $startInfo.WorkingDirectory = $callerDirectory
     $startInfo.UseShellExecute = $true
     $startInfo.Verb = 'runas'
+    # Its window shows nothing worth watching (everything goes to the relay files printed here), so it
+    # starts minimized rather than as a black window over the caller's.
+    $startInfo.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Minimized
     try {
         $process = [System.Diagnostics.Process]::Start($startInfo)
     } catch {
@@ -1998,39 +2153,45 @@ function Invoke-PwshPyElevated {
         throw
     }
     if ($null -eq $process) { throw 'the elevated PowerShell did not start' }
-    $process.WaitForExit()
-    # Read with ReadAllText, not Get-Content: the child's own failure text is UTF-8 without a BOM,
-    # which Get-Content on 5.1 decodes as the ANSI code page (a German error message would arrive
-    # mangled), while the script's redirected streams carry a BOM that ReadAllText honours.
-    $relayText = @{}
-    foreach ($suffix in @('out', 'note', 'err')) {
-        $path = "$relay.$suffix"
-        $relayText[$suffix] = $null
-        if (Test-Path -LiteralPath $path) {
-            $relayText[$suffix] = [IO.File]::ReadAllText($path)
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    # Printed while the child runs, not after it exits: an install that takes a minute would otherwise
+    # leave this window blank and the elevated one black until the end. Polled every 100 ms; what is
+    # left is read after the child exits. Read as bytes and decoded here, not with Get-Content: the
+    # child's own failure text is UTF-8 without a BOM, which Get-Content on 5.1 decodes as the ANSI
+    # code page (a German error message would arrive mangled), while the script's redirected streams
+    # carry a BOM, which decides the encoding (Read-PwshPyRelayText).
+    $readers = @(
+        (Get-PwshPyRelayReader -Path "$relay.note" -ToError $true),
+        (Get-PwshPyRelayReader -Path "$relay.out" -ToError $false),
+        (Get-PwshPyRelayReader -Path "$relay.err" -ToError $true)
+    )
+    $spinner = Get-PwshPyRelaySpinner
+    try {
+        while (-not $process.WaitForExit(100)) { Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Final $false }
+        Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Final $true
+    } finally {
+        Hide-PwshPyRelaySpinner -Spinner $spinner
+        # Stopped here (Ctrl+C) while the child still runs: it carries on in its own window, so say so.
+        if (-not $process.HasExited) {
+            [Console]::Error.WriteLine('pwshpy: stopped waiting; the elevated child keeps running in its own window')
         }
+    }
+    foreach ($reader in $readers) {
+        if ($reader.Seen) { Remove-Item -LiteralPath $reader.Path -Force -ErrorAction SilentlyContinue }
     }
     # The child empties .err as its first act, writes text there only to say why it stopped, and .out
     # only when it starts the script, so a failure with no text means nothing could tell us (refused
     # by the execution policy, a window closed early). Its own window is gone by now, so say so
     # rather than exit with a bare code and nothing on screen. The exit code is left unchanged.
-    if ($process.ExitCode -ne 0 -and $null -eq $relayText['out'] -and -not $relayText['err'] -and -not $relayText['note']) {
+    if ($process.ExitCode -ne 0 -and -not $readers[1].Seen -and -not $readers[2].HasText -and -not $readers[0].HasText) {
         # A runner on a mapped drive is the case with a known cause: the child's -File cannot read it (measured).
         # An empty .err exists only if the child read the runner, so then the drive was no cause.
-        $selfUnc = if ($null -eq $relayText['err']) { Get-PwshPyMappedUncPath -Path $self } else { '' }
+        $selfUnc = if (-not $readers[2].Seen) { Get-PwshPyMappedUncPath -Path $self } else { '' }
         if ($selfUnc) {
             [Console]::Error.WriteLine("pwshpy: the elevated child produced no output and exited $($process.ExitCode): an elevated process does not see the mapped drive of $self; run it as $selfUnc or from a local path")
         } else {
             [Console]::Error.WriteLine("pwshpy: the elevated child produced no output and exited $($process.ExitCode) (it stopped before running the script, e.g. refused by the execution policy or its window was closed)")
         }
     }
-    # Notices first: they were written before the script started (which uv was skipped, and why).
-    if ($relayText['note']) { [Console]::Error.Write($relayText['note']) }
-    if ($relayText['out']) { Write-Host $relayText['out'] -NoNewline }
-    # The child's stderr goes back to stderr, so a caller capturing stdout gets only the script's
-    # output, and an early failure reads as the error it is.
-    if ($relayText['err']) { [Console]::Error.Write($relayText['err']) }
     exit $process.ExitCode
 }
 

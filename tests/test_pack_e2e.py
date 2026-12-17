@@ -30,10 +30,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
 
 import pytest
 from elevation_doubles import (
@@ -1406,21 +1408,15 @@ Invoke-PwshPyElevated -ForwardArgs ([string[]]$args)
 """
 
 
-def _run_relaunch_stand_in(
-    tmp_path: Path, harness_dir: Path, cwd: Path, *arguments: str, env: dict[str, str] | None = None
-) -> tuple[int, dict[str, object], str]:
-    """Run the artefact's Windows relaunch with a non-elevating verb.
-
-    Returns the parent's exit code, the child's JSON report (empty when the child wrote none) and
-    the parent's stderr.
-    """
+def _relaunch_harness(tmp_path: Path, harness_dir: Path, body_text: str) -> Path:
+    """Build a relaunch stand-in (:data:`_RELAUNCH_BUILDER`) around the script body ``body_text``."""
     assert _PWSH is not None
     manifest = pack_script(_project(tmp_path))
     harness_dir.mkdir(parents=True, exist_ok=True)
     builder = tmp_path / "relaunch_builder.ps1"
     builder.write_text(_RELAUNCH_BUILDER, encoding="utf-8")
-    body = tmp_path / "relaunch_body.ps1"
-    body.write_text(_RELAUNCH_BODY, encoding="utf-8")
+    body = harness_dir / "relaunch_body.ps1"
+    body.write_text(body_text, encoding="utf-8")
     harness = harness_dir / "relaunch.ps1"
     built = subprocess.run(  # noqa: S603 - fixed argv from a resolved interpreter path
         [_PWSH, "-NoProfile", "-NonInteractive", "-File", *map(str, (builder, manifest.output_path, body, harness))],
@@ -1431,6 +1427,19 @@ def _run_relaunch_stand_in(
         check=False,
     )
     assert built.returncode == 0, built.stderr
+    return harness
+
+
+def _run_relaunch_stand_in(
+    tmp_path: Path, harness_dir: Path, cwd: Path, *arguments: str, env: dict[str, str] | None = None
+) -> tuple[int, dict[str, object], str]:
+    """Run the artefact's Windows relaunch with a non-elevating verb.
+
+    Returns the parent's exit code, the child's JSON report (empty when the child wrote none) and
+    the parent's stderr.
+    """
+    assert _PWSH is not None
+    harness = _relaunch_harness(tmp_path, harness_dir, _RELAUNCH_BODY)
     result = subprocess.run(  # noqa: S603 - fixed argv from a resolved interpreter path
         [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness), *arguments],
         capture_output=True,
@@ -1496,6 +1505,332 @@ def test_a_silent_elevated_child_is_reported_not_swallowed(tmp_path: Path) -> No
     assert exit_code == 3, stderr
     assert report == {}
     assert "pwshpy: the elevated child produced no output" in stderr
+
+
+#: A relaunch stand-in body whose child writes its relay files over time, as the real one does while
+#: uv runs: PWSHPY_TEST_FIRST into .out at once, then it waits (up to 60 s) for the file named by
+#: PWSHPY_TEST_GO, which the test creates only after it has seen what the parent printed, then it
+#: writes a second line and a stderr line and exits 6. A parent that prints only after the child
+#: exits prints nothing until that wait times out. With PWSHPY_TEST_SHOW_WINDOW set the child instead
+#: reports how its window was asked to show (STARTUPINFO) and exits 0.
+_LIVE_RELAY_BODY = r"""
+$PwshPyOnWindows = $true
+$relayAt = [Array]::IndexOf([object[]]$args, '-PwshPyRelay')
+if ($relayAt -ge 0) {
+    $relay = $args[$relayAt + 1]
+    if ($env:PWSHPY_TEST_SHOW_WINDOW) {
+        # The three strings stay pointers: marshalled as string, the runtime would free memory it does
+        # not own on return (the child died with heap corruption, 0xC0000374).
+        Add-Type -Namespace PwshPyTest -Name StartupInfo -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct STARTUPINFOW {
+    public int cb; public System.IntPtr lpReserved; public System.IntPtr lpDesktop; public System.IntPtr lpTitle;
+    public int dwX; public int dwY; public int dwXSize; public int dwYSize;
+    public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute; public int dwFlags;
+    public short wShowWindow; public short cbReserved2; public System.IntPtr lpReserved2;
+    public System.IntPtr hStdInput; public System.IntPtr hStdOutput; public System.IntPtr hStdError;
+}
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+public static extern void GetStartupInfoW(out STARTUPINFOW info);
+'@
+        $info = New-Object PwshPyTest.StartupInfo+STARTUPINFOW
+        [PwshPyTest.StartupInfo]::GetStartupInfoW([ref]$info)
+        [IO.File]::AppendAllText($relay + '.out', "show_window=$($info.dwFlags -band 1):$($info.wShowWindow)`n")
+        exit 0
+    }
+    [IO.File]::AppendAllText($relay + '.out', $env:PWSHPY_TEST_FIRST)
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    while (-not (Test-Path -LiteralPath $env:PWSHPY_TEST_GO) -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 50
+    }
+    [IO.File]::AppendAllText($relay + '.out', "second-line`n")
+    [IO.File]::AppendAllText($relay + '.err', "child-stderr`n")
+    exit 6
+}
+Set-Location -LiteralPath $env:PWSHPY_TEST_CWD
+Invoke-PwshPyElevated -ForwardArgs ([string[]]$args)
+"""
+
+#: How long a test waits for the parent to print what the child wrote first. Well below the child's own
+#: 60 s wait, so a parent that prints only after the child exits fails here rather than passing late.
+_LIVE_WAIT_SECONDS = 20
+#: The spinner's frames, each written after a carriage return (Show-PwshPyRelaySpinner).
+_SPINNER_FRAMES = ("\r|", "\r/", "\r-", "\r\\")
+#: The terminal control sequences pwsh itself writes to a terminal (colour resets around Write-Host,
+#: keypad mode): not text, so they are taken out before a test reads what was printed.
+_TERMINAL_CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>]")
+
+
+def _live_relay_harness(tmp_path: Path) -> Path:
+    """The relaunch stand-in built around :data:`_LIVE_RELAY_BODY`."""
+    return _relaunch_harness(tmp_path, tmp_path / "live-harness", _LIVE_RELAY_BODY)
+
+
+def _live_relay_env(tmp_path: Path, first: str) -> tuple[dict[str, str], Path]:
+    """The environment a live-relay run starts with, and the file that lets its child go on."""
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    go = tmp_path / "go"
+    env = {**os.environ, "PWSHPY_TEST_CWD": str(work), "PWSHPY_TEST_GO": str(go), "PWSHPY_TEST_FIRST": first}
+    return env, go
+
+
+def _pump(stream: IO[bytes], seen: bytearray) -> threading.Thread:
+    """Copy ``stream`` into ``seen`` one byte at a time on a thread, so text is seen the moment it is written.
+
+    Stops at end of file, and at the error a pseudo-terminal's leader reports once its last writer is gone.
+    """
+
+    def pump() -> None:
+        while True:
+            try:
+                byte = stream.read(1)
+            except OSError:
+                return
+            if not byte:
+                return
+            seen.extend(byte)
+
+    thread = threading.Thread(target=pump, daemon=True)
+    thread.start()
+    return thread
+
+
+def _wait_for(seen: bytearray, wanted: bytes, seconds: float) -> bool:
+    """Whether ``wanted`` turns up in ``seen`` within ``seconds``."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if wanted in seen:
+            return True
+        time.sleep(0.05)
+    return wanted in seen
+
+
+def test_the_elevated_relay_prints_what_the_child_wrote_while_it_still_runs(tmp_path: Path) -> None:
+    """The parent prints the child's relay output as it is written, not once the child has exited.
+
+    A UAC child runs in a window of its own and writes its streams to relay files; a parent that read
+    them only after WaitForExit left the caller's window blank for the whole run (a one-minute install
+    looked hung). The child here waits for the test, which lets it go on only after the parent printed
+    the first line. Stdout is a pipe, so no spinner frame may appear in it, nor a carriage return.
+    """
+    assert _PWSH is not None
+    harness = _live_relay_harness(tmp_path)
+    env, go = _live_relay_env(tmp_path, "first-line\n")
+    process = subprocess.Popen(  # noqa: S603 - fixed argv from a resolved interpreter path
+        [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness), "plain"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        env=env,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+    stdout = bytearray()
+    stderr_bytes = bytearray()
+    readers = (_pump(process.stdout, stdout), _pump(process.stderr, stderr_bytes))
+    try:
+        early = _wait_for(stdout, b"first-line", _LIVE_WAIT_SECONDS)
+        child_waiting = not go.exists()
+        # Let the parent sit through a quiet second and more, so a spinner would have been drawn.
+        time.sleep(1.6)
+        go.write_text("go\n", encoding="utf-8")
+        process.wait(timeout=120)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    for reader in readers:
+        reader.join(timeout=10)
+    text = stdout.decode("utf-8", "replace")
+    stderr = stderr_bytes.decode("utf-8", "replace")
+    assert early, f"the parent printed nothing while the child ran; stdout={text!r} stderr={stderr!r}"
+    assert child_waiting
+    assert process.returncode == 6, stderr
+    assert text.replace("\r\n", "\n").endswith("first-line\nsecond-line\n"), text
+    assert "child-stderr" in stderr, stderr
+    assert "\r" not in text.replace("\r\n", "\n"), text
+    assert "produced no output" not in stderr, stderr
+
+
+def _run_on_a_terminal(argv: list[str], env: dict[str, str], go: Path, *, first_marker: bytes) -> str:
+    """Run ``argv`` with a pseudo-terminal as stdout and stderr; the text it wrote there, control sequences removed.
+
+    Waits for ``first_marker`` on the terminal, lets two seconds of quiet pass, then creates ``go``.
+    """
+    if sys.platform == "win32":
+        pytest.skip("a pseudo-terminal needs a POSIX host")
+    # Imported here: pty is POSIX-only, and only these tests use it.
+    import pty
+
+    leader, follower = pty.openpty()
+    process = subprocess.Popen(  # noqa: S603 - fixed argv from a resolved interpreter path
+        argv, stdout=follower, stderr=follower, stdin=subprocess.DEVNULL, env=env
+    )
+    os.close(follower)
+    seen = bytearray()
+    with os.fdopen(leader, "rb", buffering=0) as terminal:
+        reader = _pump(terminal, seen)
+        try:
+            early = _wait_for(seen, first_marker, _LIVE_WAIT_SECONDS)
+            assert early, f"the parent printed nothing on the terminal while the child ran: {bytes(seen)!r}"
+            time.sleep(2.0)
+            go.write_text("go\n", encoding="utf-8")
+            process.wait(timeout=120)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        reader.join(timeout=10)
+    return _TERMINAL_CONTROL.sub("", bytes(seen).decode("utf-8", "replace"))
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32", reason="a pseudo-terminal needs a POSIX host")
+def test_the_elevated_relay_spins_on_a_quiet_terminal_and_erases_the_spinner(tmp_path: Path) -> None:
+    """On a terminal, a quiet child shows a spinner at the start of an empty line, erased before new text.
+
+    The frame goes after a carriage return at column 0 (the first line ended with a newline), and the
+    erase (carriage return, space, carriage return) comes before the next line the child wrote.
+    """
+    assert _PWSH is not None
+    harness = _live_relay_harness(tmp_path)
+    env, go = _live_relay_env(tmp_path, "first-line\n")
+    text = _run_on_a_terminal(
+        [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness), "plain"], env, go, first_marker=b"first-line"
+    )
+    after_first = text[text.index("first-line") :]
+    assert any(frame in after_first for frame in _SPINNER_FRAMES), text
+    second = after_first.index("second-line")
+    assert after_first[:second].endswith("\r \r"), text
+    assert "child-stderr" in after_first[second:], text
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32", reason="a pseudo-terminal needs a POSIX host")
+def test_the_elevated_relay_never_spins_over_a_line_the_child_left_open(tmp_path: Path) -> None:
+    """A line printed without its newline stays as it is: no frame is drawn over it while the child waits."""
+    assert _PWSH is not None
+    harness = _live_relay_harness(tmp_path)
+    env, go = _live_relay_env(tmp_path, "half a line")
+    text = _run_on_a_terminal(
+        [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness), "plain"], env, go, first_marker=b"half a line"
+    )
+    assert "half a linesecond-line" in text, text
+    assert not any(frame in text for frame in _SPINNER_FRAMES), text
+
+
+@pytest.mark.os_windows
+@pytest.mark.skipif(sys.platform != "win32", reason="the window style of a shell-executed start is a Windows matter")
+def test_the_elevated_child_window_starts_minimized(tmp_path: Path) -> None:
+    """The relaunch asks for a minimized window: the child's STARTUPINFO says SW_SHOWMINIMIZED (2).
+
+    The stand-in starts the child with the shell-executed start the relaunch uses, only without the
+    'runas' verb (no test can answer UAC), so this proves what the start asks for; whether Windows
+    keeps it through a real UAC consent is not something a test can see.
+    """
+    assert _PWSH is not None
+    harness = _live_relay_harness(tmp_path)
+    env, _ = _live_relay_env(tmp_path, "")
+    result = subprocess.run(  # noqa: S603 - fixed argv from a resolved interpreter path
+        [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness), "plain"],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+        env={**env, "PWSHPY_TEST_SHOW_WINDOW": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    # dwFlags carries STARTF_USESHOWWINDOW (1), wShowWindow SW_SHOWMINIMIZED (2).
+    assert result.stdout.strip() == "show_window=1:2", result.stdout + result.stderr
+
+
+#: Runs the artefact's relay reader against files the probe grows piece by piece, cutting a BOM and a
+#: character between two reads, and prints each read as JSON: after each chunk is appended one read,
+#: then a last read with $Final, as after the child exited.
+_RELAY_READER_PROBE = r"""
+param([string] $Artefact, [string] $Directory)
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Artefact, [ref]$tokens, [ref]$errors)
+foreach ($name in @('Get-PwshPyRelayReader', 'Get-PwshPyRelayEncoding', 'Read-PwshPyRelayText')) {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true)
+    if (-not $definition) { throw "$name not found in the artefact" }
+    . ([ScriptBlock]::Create($definition.Extent.Text))
+}
+$cases = [ordered]@{
+    utf16_split = @(@(0xFF), @(0xFE, 0x61, 0x00, 0xE4), @(0x00, 0x0A, 0x00))
+    utf8_bom_split = @(@(0xEF, 0xBB), @(0xBF, 0x78, 0xE2, 0x82), @(0xAC))
+    utf8_plain_split = @(@(0x68, 0xE2), @(0x82, 0xAC, 0x0A))
+    utf8_cut_at_exit = @(, @(0x6F, 0x6B, 0xE2, 0x82))
+}
+$result = [ordered]@{}
+foreach ($name in $cases.Keys) {
+    $path = Join-Path $Directory "$name.relay"
+    $reader = Get-PwshPyRelayReader -Path $path -ToError $false
+    $reads = @()
+    foreach ($chunk in $cases[$name]) {
+        $stream = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+        try { $stream.Write([byte[]]$chunk, 0, $chunk.Count) } finally { $stream.Dispose() }
+        $reads += Read-PwshPyRelayText -Reader $reader -Final $false
+    }
+    $reads += Read-PwshPyRelayText -Reader $reader -Final $true
+    $result[$name] = $reads
+}
+$missing = Get-PwshPyRelayReader -Path (Join-Path $Directory 'never-written') -ToError $true
+$result['missing'] = @((Read-PwshPyRelayText -Reader $missing -Final $true), $missing.Seen, $missing.HasText)
+$path = Join-Path $Directory 'rewritten.relay'
+$reader = Get-PwshPyRelayReader -Path $path -ToError $true
+[IO.File]::WriteAllText($path, "first run`n")
+$first = Read-PwshPyRelayText -Reader $reader -Final $false
+[IO.File]::WriteAllText($path, "again`n")
+$result['rewritten'] = @($first, (Read-PwshPyRelayText -Reader $reader -Final $true))
+# ASCII only, so the console code page cannot change what the test reads.
+$json = ConvertTo-Json -Compress -InputObject $result
+[regex]::Replace($json, '[^\x00-\x7F]', { param($match) '\u{0:x4}' -f [int][char]$match.Value })
+"""
+
+
+def test_the_relay_reader_decodes_a_character_cut_between_two_reads(tmp_path: Path) -> None:
+    """The relay reader keeps a decoder per file: a BOM or a character cut across reads arrives whole.
+
+    Windows PowerShell 5.1 writes the script's redirected streams as UTF-16LE with a BOM, the child's own
+    failure text is UTF-8 without one, and the parent reads while the child writes, so a read can end
+    inside the BOM or inside a character. A file rewritten shorter starts over; one never written is
+    nothing, and is told apart from an empty one (the post-exit diagnosis needs that).
+    """
+    assert _PWSH is not None
+    manifest = pack_script(_project(tmp_path))
+    probe = tmp_path / "reader_probe.ps1"
+    probe.write_text(_RELAY_READER_PROBE, encoding="utf-8")
+    scratch = tmp_path / "relay-files"
+    scratch.mkdir()
+    result = subprocess.run(  # noqa: S603 - fixed argv from a resolved interpreter path
+        [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(probe), str(manifest.output_path), str(scratch)],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    reads = cast("dict[str, list[object]]", json.loads(result.stdout))
+    assert reads["utf16_split"] == ["", "a", "ä\n", ""], reads
+    assert reads["utf8_bom_split"] == ["", "x", "€", ""], reads
+    assert reads["utf8_plain_split"] == ["h", "€\n", ""], reads
+    # Cut off by the child's exit: the last read flushes the decoder, which marks the rest with U+FFFD.
+    cut = reads["utf8_cut_at_exit"]
+    assert cut[0] == "ok", reads
+    assert isinstance(cut[1], str), reads
+    assert cut[1], reads
+    assert set(cut[1]) == {"�"}, reads
+    assert reads["missing"] == ["", False, False], reads
+    assert reads["rewritten"] == ["first run\n", "again\n"], reads
 
 
 #: What the runner's elevated child writes ahead of its error when it fails before the script runs.

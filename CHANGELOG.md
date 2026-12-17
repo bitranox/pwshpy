@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-17
+
 ### Added
 
 - `pwshpy pack --elevate` (library: `PackOptions(elevate=True)`) packs a runner that elevates itself:

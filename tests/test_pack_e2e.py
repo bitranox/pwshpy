@@ -1709,7 +1709,11 @@ def test_the_elevated_relay_spins_on_a_quiet_terminal_and_erases_the_spinner(tmp
 @pytest.mark.os_posix
 @pytest.mark.skipif(sys.platform == "win32", reason="a pseudo-terminal needs a POSIX host")
 def test_the_elevated_relay_never_spins_over_a_line_the_child_left_open(tmp_path: Path) -> None:
-    """A line printed without its newline stays as it is: no frame is drawn over it while the child waits."""
+    """A line printed without its newline stays as it is: no frame is drawn over it while the child waits.
+
+    Only the text from the open line on is checked: before the child printed anything the cursor is at
+    the start of an empty line, where a spinner is allowed, and a slow start on a loaded host shows one.
+    """
     assert _PWSH is not None
     harness = _live_relay_harness(tmp_path)
     env, go = _live_relay_env(tmp_path, "half a line")
@@ -1717,7 +1721,8 @@ def test_the_elevated_relay_never_spins_over_a_line_the_child_left_open(tmp_path
         [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness), "plain"], env, go, first_marker=b"half a line"
     )
     assert "half a linesecond-line" in text, text
-    assert not any(frame in text for frame in _SPINNER_FRAMES), text
+    after_open_line = text[text.index("half a line") :]
+    assert not any(frame in after_open_line for frame in _SPINNER_FRAMES), text
 
 
 @pytest.mark.os_windows

@@ -9,8 +9,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 ### Fixed
 
 - A packed runner used whatever uv it found, however old: a uv older than the Python the script needs
-  stopped with `No download found for request: cpython-...` (seen with a pip-installed uv left in an
-  old Python's `Scripts` directory). `pwshpy pack` now records a minimum uv version in the runner, and
+  stopped with `No download found for request: cpython-...` (seen on a PC whose uv predated
+  Python 3.15). `pwshpy pack` now records a minimum uv version in the runner, and
   at every start the runner runs `uv self update` on the uv it finds, writing one stderr line only
   when the update changed the version (old and new) or failed. A uv at or above the minimum then runs
   the script, also when its update failed; one still older makes the runner install a current uv and

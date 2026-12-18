@@ -424,68 +424,155 @@ def test_a_launch_that_finds_no_thread_to_resume_raises_and_reaps(monkeypatch: p
     assert launched
 
 
-def _job_that_empties_late(monkeypatch: pytest.MonkeyPatch, active_after_terminate: list[int]) -> list[int]:
-    """Make the job report ``active_after_terminate`` (one count per poll) once it was terminated.
+_SYNCHRONIZE = 0x00100000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
-    pywin32 is the third-party edge: a real job always empties within milliseconds, so the
-    asynchronous termination TerminateJobObject starts cannot be slowed down for a test.
-    Returns the counts the job was asked for after the terminate.
+
+def _open_tree(base: Path) -> list[Any]:
+    """Open a waitable handle to every live process whose command line names ``base``, oldest first.
+
+    Found by command line, not through the job, so the test does not ask the code under test
+    which processes belong to the tree.
     """
-    win32job: Any = importlib.import_module("win32job")  # pywin32 exists only on Windows
+    win32api: Any = importlib.import_module("win32api")  # pywin32 exists only on Windows
+    pywintypes: Any = importlib.import_module("pywintypes")
+    found = [process for process in psutil.process_iter(["cmdline", "create_time"]) if _names(process, str(base))]
+    oldest_first = sorted(found, key=lambda p: p.info.get("create_time") or 0.0)
+    opened = (_open_process(win32api, pywintypes, process.pid) for process in oldest_first)
+    return [handle for handle in opened if handle is not None]
 
-    real_query = win32job.QueryInformationJobObject
-    real_terminate = win32job.TerminateJobObject
-    terminated: list[bool] = []
-    answered: list[int] = []
 
-    def _terminate(job: Any, code: int) -> None:
-        real_terminate(job, code)
-        terminated.append(True)
+def _names(process: psutil.Process, text: str) -> bool:
+    """Tell whether ``text`` occurs in an argument of the process's command line."""
+    cmdline: list[str] = process.info.get("cmdline") or []
+    return any(text in part for part in cmdline)
 
-    def _query(job: Any, info_class: int) -> Any:
-        info = real_query(job, info_class)
-        if terminated and info_class == win32job.JobObjectBasicAccountingInformation:
-            count = active_after_terminate.pop(0) if active_after_terminate else info["ActiveProcesses"]
-            answered.append(count)
-            info["ActiveProcesses"] = count
-        return info
 
-    monkeypatch.setattr(win32job, "TerminateJobObject", _terminate)
-    monkeypatch.setattr(win32job, "QueryInformationJobObject", _query)
-    return answered
+def _open_process(win32api: Any, pywintypes: Any, pid: int) -> Any | None:
+    try:
+        return win32api.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    except pywintypes.error:
+        return None  # exited since the listing
+
+
+def _still_running(handles: Sequence[Any]) -> list[Any]:
+    """Return the handles whose process has not exited yet."""
+    win32event: Any = importlib.import_module("win32event")
+    return [handle for handle in handles if win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_TIMEOUT]
+
+
+def _release(handles: Sequence[Any], popen: subprocess.Popen[bytes]) -> None:
+    for handle in handles:
+        handle.Close()
+    for stream in (popen.stdout, popen.stderr):
+        if stream is not None:
+            stream.close()
 
 
 @pytest.mark.os_windows
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 job objects")
-def test_kill_returns_only_once_the_terminated_job_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
-    """TerminateJobObject only starts the termination: kill() waits until the job reports no process,
-    so a timeout's "its process tree was killed" holds when it is raised."""
+def test_kill_returns_only_once_every_member_has_exited(tmp_path: Path) -> None:
+    """TerminateJobObject empties the job's count and process list at once while the members run on
+    for milliseconds: kill() returns only once every process of the tree has exited, so a timeout's
+    "its process tree was killed" holds when it is raised."""
     from pwshpy.adapters.native.process_tree_windows import WindowsJobTree
 
+    base = tmp_path / "member"
     tree = WindowsJobTree()
-    answered = _job_that_empties_late(monkeypatch, [2, 1, 1, 0])
+    popen = tree.launch(parent_argv("background", base, 60.0), cwd=None, env=None, with_stdin=False)
+    members: list[Any] = []
+    running: list[Any] = []
     try:
+        wait_for_beats(base)
+        members = _open_tree(base)
+        assert members, "no process of the tree was found"
         tree.kill()
+        running = _still_running(members)
     finally:
         tree.close()
-    assert answered[:4] == [2, 1, 1, 0]
+        _release(members, popen)
+    assert not running, f"{len(running)} of {len(members)} processes of the tree still ran after kill()"
 
 
 @pytest.mark.os_windows
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 job objects")
-def test_kill_refuses_to_report_a_job_that_never_empties(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kill_waits_for_a_member_the_job_lists_only_after_the_termination(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A member terminated inside CreateProcess can add its child to the job after the termination:
+    kill() asks the job again and waits for that child too, until a round lists no member."""
+    from pwshpy.adapters.native.process_tree_windows import WindowsJobTree
+
+    win32job: Any = importlib.import_module("win32job")  # pywin32 exists only on Windows
+    win32process: Any = importlib.import_module("win32process")
+    base = tmp_path / "late"
+    tree = WindowsJobTree()
+    popen = tree.launch(parent_argv("background", base, 60.0), cwd=None, env=None, with_stdin=False)
+    members: list[Any] = []
+    running: list[Any] = []
+    rounds: list[list[int]] = []
+    late_pid = -1
+    try:
+        wait_for_beats(base)
+        members = _open_tree(base)
+        late_pid = int(win32process.GetProcessId(members[-1]))  # the grandchild, the newest process
+        real_query = win32job.QueryInformationJobObject
+
+        # pywin32 is the third-party edge: a child born inside the termination cannot be staged on
+        # purpose, so the job's process list hides the grandchild in the first round and names it
+        # alone in the second, as the list of a job it joined after the termination would.
+        def _query(job: Any, info_class: int) -> Any:
+            info = real_query(job, info_class)
+            if info_class != win32job.JobObjectBasicProcessIdList:
+                return info
+            staged = {0: [pid for pid in info if pid != late_pid], 1: [late_pid]}
+            answer = staged.get(len(rounds), list(info))
+            rounds.append(answer)
+            return tuple(answer)
+
+        monkeypatch.setattr(win32job, "QueryInformationJobObject", _query)
+        tree.kill()
+        running = _still_running(members)
+    finally:
+        monkeypatch.undo()
+        tree.close()
+        _release(members, popen)
+    assert len(rounds) >= 3 and rounds[1] == [late_pid] and rounds[-1] == [], rounds
+    assert not running, f"{len(running)} of {len(members)} processes of the tree still ran after kill()"
+
+
+@pytest.mark.os_windows
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 job objects")
+def test_kill_refuses_to_report_a_member_that_does_not_exit(monkeypatch: pytest.MonkeyPatch) -> None:
     """A member that outlives the kill grace is reported, not left running behind a "killed" tree."""
     from pwshpy.adapters.native.process_tree_windows import WindowsJobTree
 
+    win32event: Any = importlib.import_module("win32event")  # pywin32 exists only on Windows
+    waited_ms: list[int] = []
+
+    # pywin32 is the third-party edge: no real process can be made to outlive TerminateJobObject.
+    def _never_exits(handles: Sequence[Any], wait_all: bool, milliseconds: int) -> int:
+        waited_ms.append(milliseconds)
+        return int(win32event.WAIT_TIMEOUT)
+
+    def _still_alive(handle: Any, milliseconds: int) -> int:
+        return int(win32event.WAIT_TIMEOUT)
+
     tree = WindowsJobTree()
-    _job_that_empties_late(monkeypatch, [1] * 1000)
-    started = time.monotonic()
+    popen = tree.launch([sys.executable, "-c", "import time; time.sleep(60)"], cwd=None, env=None, with_stdin=False)
     try:
-        with pytest.raises(NativeCallError, match=r"1 process\(es\) still in the job 10s after TerminateJobObject"):
+        monkeypatch.setattr(win32event, "WaitForMultipleObjects", _never_exits)
+        monkeypatch.setattr(win32event, "WaitForSingleObject", _still_alive)
+        with pytest.raises(
+            NativeCallError, match=r"process\(es\) of the job still running 10s after TerminateJobObject"
+        ):
             tree.kill()
     finally:
+        monkeypatch.undo()
         tree.close()
-    assert 9.0 < time.monotonic() - started < 30.0
+        _release([], popen)
+    assert len(waited_ms) == 1
+    assert 9000 <= waited_ms[0] <= 10000
 
 
 class _FailingLaunchTree:

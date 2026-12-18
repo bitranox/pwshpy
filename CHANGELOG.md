@@ -6,6 +6,16 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, `exec(wait_tree=True)` with a timeout could still raise its `OperationTimeoutError`
+  ("its process tree was killed") while a process of the tree ran on: `TerminateJobObject` empties the
+  job's process count and list as soon as it returns, while each member exits milliseconds later (on
+  a loaded host hundreds of them), so the wait for an empty job added in 1.17.0 returned at once. The
+  kill now takes the job's members before terminating them, waits until each one has exited, and
+  repeats for a child a member started while being terminated; it raises `NativeCallError` if one
+  still runs 10 seconds later.
+
 ## [1.20.2] - 2026-12-18
 
 ### Fixed

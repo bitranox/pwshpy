@@ -13,6 +13,12 @@ primary-thread handle ``CreateProcess`` returned, so the suspended thread is fou
 (psutil) and resumed through a fresh ``OpenThread`` handle.  Nested jobs are allowed since
 Windows 8, so a caller that already runs inside a job (a CI runner, an SSH session) is fine.
 
+Killing the tree cannot rely on that count: ``TerminateJobObject`` drops ``ActiveProcesses``
+and the job's process-id list to zero as soon as it returns, while each member is still being
+torn down (milliseconds, on a loaded host hundreds of them), and a member caught inside a call
+(a write, a ``CreateProcess``) finishes that call first.  So :meth:`WindowsJobTree.kill` takes
+the members from the job BEFORE each termination and waits for them by process handle.
+
 Job limits:
 
 * ``KILL_ON_JOB_CLOSE`` - closing the job handle kills whatever is still in it, so an aborted
@@ -43,11 +49,17 @@ _CREATE_SUSPENDED = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
+_SYNCHRONIZE = 0x00100000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_ERROR_INVALID_PARAMETER = 87  # what OpenProcess answers for a process id that no longer exists
+_WAIT_TIMEOUT = 0x00000102
+_MAXIMUM_WAIT_OBJECTS = 64  # WaitForMultipleObjects takes at most this many handles per call
 _POLL_SECONDS = 0.05
-# How long kill() waits for the terminated job to empty. Termination of a whole job normally
+# How long kill() waits for the terminated members to exit. Termination of a whole job normally
 # completes in milliseconds; the bound only catches a member stuck in a kernel call.
 _KILL_GRACE_SECONDS = 10.0
 _INHERIT_HANDLE = False  # the bInheritHandle argument; pywin32 takes it positionally only
+_WAIT_ALL = True  # the bWaitAll argument: return once every handle is signalled, not the first
 _TERMINATED_EXIT_CODE = 1
 
 
@@ -102,6 +114,7 @@ class WindowsJobTree:
     def __init__(self) -> None:
         self._win32job = _load("win32job")
         self._win32api = _load("win32api")
+        self._win32event = _load("win32event")
         self._job: Any = _create_job(self._win32job)
         self._popen: subprocess.Popen[bytes] | None = None
 
@@ -172,24 +185,88 @@ class WindowsJobTree:
         return True
 
     def kill(self) -> None:
-        """Terminate every process in the job, wait until the job is empty, then reap the program.
+        """Terminate every process in the job, return once each one has exited, then reap the program.
 
         Raises:
-            NativeCallError: The job still held a process ``_KILL_GRACE_SECONDS`` after
-                ``TerminateJobObject``, so the tree cannot be reported as killed.
+            NativeCallError: A member still ran ``_KILL_GRACE_SECONDS`` after
+                ``TerminateJobObject``, so the tree cannot be reported as killed; or a member could
+                not be opened to wait for it.
         """
-        _native("TerminateJobObject", self._win32job.TerminateJobObject, self._job, _TERMINATED_EXIT_CODE)
-        # TerminateJobObject acts as TerminateProcess on each member, which only starts the
-        # termination and returns: a grandchild could still run (and write) after kill() returned,
-        # while the caller reports the tree killed. The program's own handle (popen.wait) covers
-        # only the program, so the job itself is asked until it is empty.
-        if not self.wait(time.monotonic() + _KILL_GRACE_SECONDS):
-            raise NativeCallError(
-                f"wait_tree: {self._active_processes()} process(es) still in the job "
-                f"{_KILL_GRACE_SECONDS:g}s after TerminateJobObject."
-            )
+        end = time.monotonic() + _KILL_GRACE_SECONDS
+        # The members are taken before each termination because the job lists none afterwards,
+        # though they still run for a while (see the module docstring). Rounds, not one pass: a
+        # member terminated inside CreateProcess can add its child to the job before it exits, and
+        # that child, born after the termination, would run on; the next round lists, terminates
+        # and waits for it. The rounds end with a list that names no member.
+        while True:
+            members = self._open_members()
+            try:
+                _native("TerminateJobObject", self._win32job.TerminateJobObject, self._job, _TERMINATED_EXIT_CODE)
+                if not members:
+                    break
+                still_running = self._await_exit(members, end)
+            finally:
+                for handle in members:
+                    handle.Close()
+            if still_running:
+                raise NativeCallError(
+                    f"wait_tree: {still_running} process(es) of the job still running "
+                    f"{_KILL_GRACE_SECONDS:g}s after TerminateJobObject."
+                )
         if self._popen is not None:
             self._popen.wait()
+
+    def _open_members(self) -> list[Any]:
+        """Return a waitable handle to every process the job lists now (the program's tree)."""
+        pids = _native(
+            "QueryInformationJobObject",
+            self._win32job.QueryInformationJobObject,
+            self._job,
+            self._win32job.JobObjectBasicProcessIdList,
+        )
+        handles: list[Any] = []
+        try:
+            for pid in pids:
+                handle = self._open_member(int(pid))
+                if handle is not None:
+                    handles.append(handle)
+        except NativeCallError:
+            for handle in handles:
+                handle.Close()
+            raise
+        return handles
+
+    def _open_member(self, pid: int) -> Any | None:
+        """Return a waitable handle to job member ``pid``, or None when it is already gone."""
+        access = _SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION
+        try:
+            handle = self._win32api.OpenProcess(access, _INHERIT_HANDLE, pid)
+        except Exception as exc:
+            if getattr(exc, "winerror", None) == _ERROR_INVALID_PARAMETER:
+                return None  # exited between the job's list and the open: nothing left to wait for
+            raise native_error(f"wait_tree: OpenProcess of job member {pid} failed: {exc}", exc) from exc
+        try:
+            member = _native("IsProcessInJob", self._win32job.IsProcessInJob, handle, self._job)
+        except NativeCallError:
+            handle.Close()
+            raise
+        if member:
+            return handle
+        handle.Close()  # the member exited and its id was reused by an unrelated process
+        return None
+
+    def _await_exit(self, handles: Sequence[Any], end: float) -> int:
+        """Wait until every process in ``handles`` has exited or ``end`` passed; return how many still run."""
+        win32event = self._win32event
+        for start in range(0, len(handles), _MAXIMUM_WAIT_OBJECTS):
+            chunk = list(handles[start : start + _MAXIMUM_WAIT_OBJECTS])
+            remaining_ms = max(int((end - time.monotonic()) * 1000), 0)
+            result = _native(
+                "WaitForMultipleObjects", win32event.WaitForMultipleObjects, chunk, _WAIT_ALL, remaining_ms
+            )
+            if result == _WAIT_TIMEOUT:
+                return sum(1 for handle in handles if win32event.WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT)
+        return 0
 
     def exit_code(self, args: Sequence[str]) -> int:
         """Return the program's own exit code (the tree is already gone)."""

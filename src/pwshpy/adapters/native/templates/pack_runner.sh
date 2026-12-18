@@ -43,9 +43,9 @@
 # itself still runs in your directory). That directory passes the same check before uv searches it
 # (uv runs every Python it finds there), and so does every file and directory below it (a regular
 # file named .lock aside, mode only); one another account can modify is refused with exit code 127.
-# uv's cache is root's own too (<home from the passwd database>/.cache/uv, named on stderr), and it
-# and every directory above it pass the same check as uv's directory, or the run exits 127 (the entries
-# below it are not judged). Every uv call it makes as root reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV, CONDA_PREFIX,
+# uv's cache is root's own too (<home from the passwd database>/.cache/uv, named on stderr), and it,
+# every directory above it and every entry directly in it (uv's buckets) pass the same check as uv's
+# directory, or the run exits 127 (nothing deeper is judged). Every uv call it makes as root reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV, CONDA_PREFIX,
 # UV_MANAGED_PYTHON, UV_NO_MANAGED_PYTHON, UV_PYTHON_INSTALL_DIR, UV_CONFIG_FILE,
 # UV_PYTHON_INSTALL_MIRROR, UV_PYTHON_DOWNLOADS_JSON_URL, UV_ASTRAL_MIRROR_URL,
 # UV_PYPY_INSTALL_MIRROR, UV_GRAALPY_INSTALL_MIRROR, UV_PYODIDE_INSTALL_MIRROR, PYTHONHOME,
@@ -947,6 +947,19 @@ PWSHPY_PYTHON_REMEDY="make the path named above root's alone (chown root, then c
 PWSHPY_PYTHON_REMEDY="$PWSHPY_PYTHON_REMEDY directory), or remove uv's managed-Python directory and install the Python"
 PWSHPY_PYTHON_REMEDY="$PWSHPY_PYTHON_REMEDY again as root (uv python install)"
 
+# find "$1" with the rest of the arguments, limited to the entries directly in "$1" when
+# pwshpy_python_tree_distrust was asked for its children only (-mindepth and -maxdepth, which GNU, BSD,
+# macOS and busybox find all have; the directory itself is judged by the caller).
+pwshpy_tree_find() {
+    _tf_root=$1
+    shift
+    if [ "$_pt_children" = children ]; then
+        find "$_tf_root" -mindepth 1 -maxdepth 1 "$@"
+    else
+        find "$_tf_root" "$@"
+    fi
+}
+
 # What pwshpy_python_tree_distrust's listings print when find itself failed: no path find prints
 # (they all start with the directory given) and no ls line (they start with the mode) looks like it.
 PWSHPY_WALK_FAILED="pwshpy-walk-failed"
@@ -963,8 +976,10 @@ PWSHPY_WALK_FAILED="pwshpy-walk-failed"
 # interpreter imports or runs a file of that name. One find for the modes and owners, one batched ls
 # for the ACLs (with ACL lines where ls -e prints them, macOS and BSD): about 0.8 s for 85,640 entries
 # (15 installs) on a Linux host, a fraction of that for the one or two installs of a normal directory.
+# With "children" as "$2", only the entries directly in "$1" are judged (pwshpy_uv_cache_distrust).
 pwshpy_python_tree_distrust() {
     _pt_root=$1
+    _pt_children=${2:-}
     set --
     for _pt_uid in $PWSHPY_TRUSTED_UIDS; do
         set -- "$@" ! -user "$_pt_uid"
@@ -974,7 +989,7 @@ pwshpy_python_tree_distrust() {
     # ignored, and its failure is the one answer that must not be missed. The two arms are grouped before
     # -print: find binds the implicit -a tighter than -o, so an ungrouped -print would end the second arm
     # only, and a symlink matching the first would be printed by nothing.
-    _pt_hit=$({ find "$_pt_root/" \( \( -type l "$@" \) -o \( ! -type l \( "$@" -o \( \( -perm -0002 -o \
+    _pt_hit=$({ pwshpy_tree_find "$_pt_root/" \( \( -type l "$@" \) -o \( ! -type l \( "$@" -o \( \( -perm -0002 -o \
         -perm -0020 \) ! \( -type f -name .lock \) \) \) \) \) -print 2>/dev/null \
         || printf '%s\n' "$PWSHPY_WALK_FAILED"; } | sed -n 1p)
     if [ "$_pt_hit" = "$PWSHPY_WALK_FAILED" ]; then
@@ -996,7 +1011,7 @@ pwshpy_python_tree_distrust() {
     if ls -lde / >/dev/null 2>&1; then
         _pt_list=-lden
     fi
-    _pt_acl=$({ find "$_pt_root/" ! -type l -exec ls "$_pt_list" {} + 2>/dev/null \
+    _pt_acl=$({ pwshpy_tree_find "$_pt_root/" ! -type l -exec ls "$_pt_list" {} + 2>/dev/null \
         || printf '%s\n' "$PWSHPY_WALK_FAILED"; } | awk -v failed="$PWSHPY_WALK_FAILED" '
         $0 == failed { lost = 1 }
         /^ *[0-9]+: / || substr($1, 11, 1) == "+" { acl = 1 }
@@ -1005,7 +1020,7 @@ pwshpy_python_tree_distrust() {
         lost) printf '%s' "the entries below $_pt_root cannot be listed" ;;
         acl)
             # Which one, for the message: only now, entry by entry.
-            _pt_named=$(find "$_pt_root/" ! -type l -print 2>/dev/null | while IFS= read -r _pt_path; do
+            _pt_named=$(pwshpy_tree_find "$_pt_root/" ! -type l -print 2>/dev/null | while IFS= read -r _pt_path; do
                 if pwshpy_stat "$_pt_path" && pwshpy_has_acl "$_pt_path"; then
                     printf '%s' "$_pt_path carries an ACL"
                     break
@@ -1059,11 +1074,19 @@ pwshpy_dir_chain_distrust() {
 
 # Prints why a root run must not hand uv the cache directory "$1", or nothing ([430]). uv keeps built
 # wheels and the script's environments there and runs them as root, so whoever can add, swap or rename
-# an entry of the directory, or of one above it, decides what runs. The directory and every one above
-# it are judged (pwshpy_dir_chain_distrust), the entries below it are not: an account's uv cache holds
-# hundreds of thousands of them, and only root can have given another account rights below it.
+# an entry of the directory, or of one above it, decides what runs. The directory and every one above it
+# are judged (pwshpy_dir_chain_distrust), then the entries directly in it, uv's buckets (archive-v0,
+# wheels-v5, environments-v2, a few dozen), as the entries below uv's managed-Python directory are: a
+# bucket another account can modify is refused too. Nothing deeper is judged: an account's uv cache
+# holds hundreds of thousands of entries (listing 492,528 took 58 s), and with the cache, the
+# directories above it and its buckets root's alone, only root can give another account rights deeper.
 pwshpy_uv_cache_distrust() {
-    pwshpy_dir_chain_distrust "$1"
+    _uc_chain=$(pwshpy_dir_chain_distrust "$1")
+    if [ -n "$_uc_chain" ] || { [ ! -e "$1" ] && [ ! -L "$1" ]; }; then
+        printf '%s' "$_uc_chain"
+        return 0
+    fi
+    pwshpy_python_tree_distrust "$1" children
 }
 
 # Runs `uv python $1 ...` started in the anchor and reading no uv.toml (--no-config, see the run
@@ -1538,7 +1561,8 @@ if [ "$PWSHPY_AS_ROOT" = "1" ]; then
     _uc_why=$(pwshpy_uv_cache_distrust "$UV_CACHE_DIR")
     if [ -n "$_uc_why" ]; then
         _uc_why="$_uc_why (as root uv caches only in a directory no other account can modify, nor any"
-        _uc_why="$_uc_why directory above it): make the path named above root's alone (chown root, chmod go-w on it)"
+        _uc_why="$_uc_why directory above it or entry directly in it): make the path named above root's alone (chown"
+        _uc_why="$_uc_why root, chmod go-w on it)"
         pwshpy_die "refusing uv's cache directory $UV_CACHE_DIR: $_uc_why" 127
     fi
     export UV_CACHE_DIR

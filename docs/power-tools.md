@@ -687,12 +687,14 @@ Details worth knowing:
   (Windows): `<LocalAppData>\uv\cache` on Windows, the LocalAppData known folder of the running
   token, and `<home>/.cache/uv` on POSIX, the home the passwd database records. uv runs the wheels
   and script environments it keeps there elevated, so that directory and every directory above it
-  (the nearest that exists, before the first run) pass the same check as the directory holding uv;
-  one another account can modify stops the run with
-  `pwshpy: refusing uv's cache directory <dir>: <reason>` (the `.sh`: `pwshpy pack: refusing ...`)
-  and exit code 127. The entries below it are not judged: an account's uv cache holds hundreds of
-  thousands of them, and only an account the directory already trusts can give another account
-  rights below it. A custom install
+  (the nearest that exists, before the first run) pass the same check as the directory holding uv,
+  and so does every entry directly in it (uv's buckets, such as `archive-v0`, `wheels-v5` and
+  `environments-v2`, a regular file named `.lock` aside on POSIX); one another account can modify
+  stops the run with `pwshpy: refusing uv's cache directory <dir>: <reason>` (the `.sh`:
+  `pwshpy pack: refusing ...`) and exit code 127. Nothing deeper is judged: an account's uv cache
+  holds hundreds of thousands of entries, and with the cache, the directories above it and its
+  buckets clean, only an account that may already change their permissions (the owner, an
+  administrator, root) can give another account rights deeper down. A custom install
   directory, download mirror, package index or cache directory cannot be configured for it. A
   directory named `C:\uv.toml` therefore no longer stops elevated `.ps1` runs. The packed script
   still runs in your directory: uv runs the generated shim, which changes back to it first, or stops

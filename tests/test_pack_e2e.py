@@ -5513,8 +5513,10 @@ def _open_uv_cache_layout(tmp_path: Path, where: str) -> Path:
     """Build the account cache home of an elevated stand-in with one directory others may modify.
 
     ``where``: ``private-control`` (nothing open), ``uv-cache`` (uv's cache directory itself, below a
-    private account cache home) or ``account-cache-home`` (the directory above it; uv's cache does not
-    exist yet). Windows: Users get Modify through an inheritable grant; POSIX: mode 0777, every other
+    private account cache home), ``account-cache-home`` (the directory above it; uv's cache does not
+    exist yet), ``bucket`` (a directory directly in a private uv cache, as uv's wheels-v5) or
+    ``below-bucket-control`` (a directory one level below a private bucket, deeper than the check
+    reaches). Windows: Users get Modify through an inheritable grant; POSIX: mode 0777, every other
     directory 0755 whatever the umask. Returns the directory that is open (the uv cache for the control).
     """
     account = tmp_path / "default-cache"
@@ -5529,23 +5531,41 @@ def _open_uv_cache_layout(tmp_path: Path, where: str) -> Path:
     uv_cache.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":
         uv_cache.parent.chmod(0o755)
-    return _user_writable_dir(uv_cache)
+    if where == "uv-cache":
+        return _user_writable_dir(uv_cache)
+    bucket = uv_cache / "wheels-v5"
+    if where == "bucket":
+        uv_cache.mkdir()
+        if sys.platform != "win32":
+            uv_cache.chmod(0o755)
+        return _user_writable_dir(bucket)
+    bucket.mkdir(parents=True)
+    if sys.platform != "win32":
+        uv_cache.chmod(0o755)
+        bucket.chmod(0o755)
+    return _user_writable_dir(bucket / "pypi")
 
 
-@pytest.mark.parametrize("where", ["private-control", "uv-cache", "account-cache-home"])
+@pytest.mark.parametrize(
+    "where", ["private-control", "uv-cache", "account-cache-home", "bucket", "below-bucket-control"]
+)
 def test_an_elevated_run_refuses_a_uv_cache_another_account_can_modify(tmp_path: Path, where: str) -> None:
     """[430]: an elevated run judges the uv cache it names (the account's own, [X22 C1]) before uv
-    runs, the directory and every one above it, as it judges a uv: uv runs the wheels and script
-    environments it keeps there elevated. Open to another account (Users Modify on Windows, mode 0777
-    on POSIX), the run stops with 127 naming the directory and runs nothing; the private control
-    passes the check and names the cache it uses."""
+    runs, the directory, every one above it and every entry directly in it (uv's buckets), as it judges
+    a uv: uv runs the wheels and script environments it keeps there elevated. Open to another account
+    (Users Modify on Windows, mode 0777 on POSIX), the run stops with 127 naming the directory and runs
+    nothing. The private control passes the check and names the cache it uses, and so does a directory
+    open deeper than the buckets: the check does not reach it (an account's cache holds hundreds of
+    thousands of entries)."""
     runner, head = _python_runner(tmp_path, elevated="$true", judge_uv_cache=True)
     opened = _open_uv_cache_layout(tmp_path, where)
     uv_cache = default_uv_cache_dir(tmp_path)
     environment = managed_python_env(tmp_path, managed=None)
     result = _run_with_path(tmp_path, runner, path_first=head, env=environment, cwd=_clean_cwd(tmp_path))
     refusal = f"pwshpy: refusing uv's cache directory {uv_cache}: "
-    if where == "private-control":
+    if where.endswith("-control"):
+        # The deeper directory is still there and still open, and was simply not judged.
+        assert where == "private-control" or opened.is_dir(), opened
         assert refusal not in result.stderr, result.stderr
         assert f"pwshpy: uv caches in {uv_cache}:" in result.stderr, result.stdout + result.stderr
         return

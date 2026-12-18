@@ -20,9 +20,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   account's own, without judging it, while it judged the pack cache, uv and uv's managed-Python
   directory. uv runs the wheels and script environments it keeps there with the elevated rights, so
   an account that could change that directory or one above it decided what ran. The directory and
-  every directory above it now pass the same check as the directory holding uv, or the run stops with
-  `refusing uv's cache directory <dir>: <reason>` and exit code 127. The entries below it are not
-  judged.
+  every directory above it now pass the same check as the directory holding uv, and so does every
+  entry directly in it (uv's buckets such as `wheels-v5`), or the run stops with
+  `refusing uv's cache directory <dir>: <reason>` and exit code 127. Nothing deeper is judged.
 
 ### Fixed
 

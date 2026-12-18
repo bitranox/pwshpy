@@ -63,8 +63,8 @@
     directory only administrators can write (/ on POSIX, System32 on Windows), and the script itself
     still runs in your directory. uv's cache is the running account's own too (the LocalAppData
     known folder on Windows, <home from the passwd database>/.cache on POSIX; named on stderr), and
-    it and every directory above it pass the same check as uv's directory, or the run exits 127
-    (the entries below it are not judged). Every uv call an elevated run makes reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV,
+    it, every directory above it and every entry directly in it (uv's buckets) pass the same check
+    as uv's directory, or the run exits 127 (nothing deeper is judged). Every uv call an elevated run makes reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV,
     CONDA_PREFIX, UV_MANAGED_PYTHON, UV_NO_MANAGED_PYTHON, UV_PYTHON_INSTALL_DIR, UV_CONFIG_FILE,
     UV_PYTHON_INSTALL_MIRROR, UV_PYTHON_DOWNLOADS_JSON_URL, UV_ASTRAL_MIRROR_URL,
     UV_PYPY_INSTALL_MIRROR, UV_GRAALPY_INSTALL_MIRROR, UV_PYODIDE_INSTALL_MIRROR, PYTHONHOME,
@@ -1511,7 +1511,7 @@ function Get-PwshPyPythonRemedy {
 }
 
 function Get-PwshPyPosixTreeDistrust {
-    param([string] $Path)
+    param([string] $Path, [bool] $ChildrenOnly = $false)
 
     # POSIX half of Get-PwshPyPythonTreeDistrust, identical to the .sh runner's
     # pwshpy_python_tree_distrust: one find for the modes and owners, one batched ls for the ACLs (with
@@ -1523,11 +1523,14 @@ function Get-PwshPyPosixTreeDistrust {
     if (-not $find -or -not $ls) { return "the entries below $Path cannot be listed (no find or ls)" }
     # The trailing slash makes find enter the directory when $Path is a symlink to it.
     $top = $Path.TrimEnd('/') + '/'
+    # Only the entries directly in $Path when asked for (Get-PwshPyUvCacheDistrust); $Path itself is
+    # judged by the caller.
+    $depth = if ($ChildrenOnly) { @('-mindepth', '1', '-maxdepth', '1') } else { @() }
     $owners = New-Object System.Collections.Generic.List[string]
     foreach ($uid in $PwshPyTrustedUids) { $owners.AddRange([string[]]@('!', '-user', [string]$uid)) }
     # The two arms are grouped before -print: find binds the implicit -a tighter than -o, so an ungrouped
     # -print would end the second arm only, and a symlink matching the first would be printed by nothing.
-    $words = @($top, '(', '(', '-type', 'l') + $owners.ToArray() + @(')', '-o', '(', '!', '-type', 'l', '(') + $owners.ToArray()
+    $words = @($top) + $depth + @('(', '(', '-type', 'l') + $owners.ToArray() + @(')', '-o', '(', '!', '-type', 'l', '(') + $owners.ToArray()
     $words += @('-o', '(', '(', '-perm', '-0002', '-o', '-perm', '-0020', ')', '!', '(', '-type', 'f', '-name', '.lock', ')', ')', ')', ')', ')', '-print')
     $hits = @(. (ConvertTo-PwshPyNativeCall -FilePath $find.Source -ArgumentList $words -StderrPath '/dev/null'))
     if ($LASTEXITCODE -ne 0) { return "the entries below $Path cannot be listed" }
@@ -1543,7 +1546,7 @@ function Get-PwshPyPosixTreeDistrust {
     $listOption = '-ldn'
     $null = @(. (ConvertTo-PwshPyNativeCall -FilePath $ls.Source -ArgumentList @('-lde', '/') -StdoutPath '/dev/null' -StderrPath '/dev/null'))
     if ($LASTEXITCODE -eq 0) { $listOption = '-lden' }
-    $listing = @(. (ConvertTo-PwshPyNativeCall -FilePath $find.Source -ArgumentList @($top, '!', '-type', 'l', '-exec', $ls.Source, $listOption, '{}', '+') -StderrPath '/dev/null'))
+    $listing = @(. (ConvertTo-PwshPyNativeCall -FilePath $find.Source -ArgumentList (@($top) + $depth + @('!', '-type', 'l', '-exec', $ls.Source, $listOption, '{}', '+')) -StderrPath '/dev/null'))
     if ($LASTEXITCODE -ne 0) { return "the entries below $Path cannot be listed" }
     # The line names the entry: never ask entry by entry, each ls is a fork of pwsh (2864 of them took 43 s
     # of system time on a uv-managed Python). macOS prints an entry's ACL lines below the entry's own line.
@@ -1687,7 +1690,7 @@ function Get-PwshPyTreeLinkDistrust {
 }
 
 function Get-PwshPyWindowsTreeDistrust {
-    param([string] $Path)
+    param([string] $Path, [bool] $ChildrenOnly = $false)
 
     # Windows half of Get-PwshPyPythonTreeDistrust: every entry below $Path judged with the rights of
     # its kind, as Get-PwshPyLeafDistrust judges one, a link (symlink or junction) as the link object it
@@ -1737,7 +1740,8 @@ function Get-PwshPyWindowsTreeDistrust {
                     # A refusal names its path, so only an acceptance is kept for the others.
                     if (-not $why) { $verdicts[$key] = '' }
                 }
-                if ($isDirectory) { $stack.Push([IO.DirectoryInfo]$child) }
+                # Children only (Get-PwshPyUvCacheDistrust): the directories in $Path are judged, not entered.
+                if ($isDirectory -and -not $ChildrenOnly) { $stack.Push([IO.DirectoryInfo]$child) }
             }
             if ($why) { return $why }
         }
@@ -1799,10 +1803,17 @@ function Get-PwshPyUvCacheDistrust {
     # Why an elevated run must not hand uv the cache directory $Path, or '' ([430]). uv keeps built
     # wheels and the script's environments there and runs them elevated, so whoever can add, swap or
     # rename an entry of the directory, or of one above it, decides what runs. The directory and every
-    # one above it are judged (Get-PwshPyDirChainDistrust), the entries below it are not: an account's
-    # uv cache holds hundreds of thousands of them (listing one took 58 s), and only an account the
-    # directory already trusts can have given another account rights below it.
-    return (Get-PwshPyDirChainDistrust -Path $Path)
+    # one above it are judged (Get-PwshPyDirChainDistrust), then the entries directly in it, uv's buckets
+    # (archive-v0, wheels-v5, environments-v2, a few dozen), as the entries below uv's managed-Python
+    # directory are: a bucket with an entry of its own for another account is refused too. Nothing
+    # deeper is judged: an account's uv cache holds hundreds of thousands of entries (listing 492,528
+    # took 58 s on Windows PowerShell 5.1), and with the cache, the directories above it and its buckets
+    # clean, only an account that may change their DACLs (the owner, an administrator) can give another
+    # account rights deeper.
+    $why = Get-PwshPyDirChainDistrust -Path $Path
+    if ($why -or -not (Test-Path -LiteralPath $Path)) { return $why }
+    if ($PwshPyOnWindows) { return (Get-PwshPyWindowsTreeDistrust -Path $Path -ChildrenOnly $true) }
+    return (Get-PwshPyPosixTreeDistrust -Path $Path -ChildrenOnly $true)
 }
 
 function Get-PwshPyCacheDistrust {
@@ -2803,7 +2814,7 @@ try {
                 } else {
                     $PwshPyUvCacheRemedy = 'make the path named above root''s alone (chown root, chmod go-w on it)'
                 }
-                Write-PwshPyFailure "pwshpy: refusing uv's cache directory ${PwshPyUvCache}: $PwshPyUvCacheWhy (an elevated run lets uv cache only in a directory no other account can modify, nor any directory above it): $PwshPyUvCacheRemedy"
+                Write-PwshPyFailure "pwshpy: refusing uv's cache directory ${PwshPyUvCache}: $PwshPyUvCacheWhy (an elevated run lets uv cache only in a directory no other account can modify, nor any directory above it or entry directly in it): $PwshPyUvCacheRemedy"
                 exit 127
             }
             Set-Item -LiteralPath 'Env:UV_CACHE_DIR' -Value $PwshPyUvCache

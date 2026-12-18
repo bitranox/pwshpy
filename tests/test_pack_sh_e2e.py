@@ -149,8 +149,27 @@ def _trusting_the_cache(text: str) -> str:
     return text.replace(_CACHE_CHECK, f"{_CACHE_CHECK}\n    return 0\n}}\n\npwshpy_cache_distrust_on_host() {{")
 
 
+#: Where a root run judges uv's cache directory ([430]); a runner forced to root answers "trusted" there
+#: unless the test is about that check, for the same reason as :data:`_CACHE_CHECK` (and a run that
+#: keeps the real account's cache home would judge the real ~/.cache/uv).
+_UV_CACHE_CHECK = "pwshpy_uv_cache_distrust() {"
+
+
+def _trusting_the_uv_cache(text: str) -> str:
+    """``text`` with the root run's uv-cache check answering "trusted" (one counted substitution)."""
+    assert text.count(_UV_CACHE_CHECK) == 1
+    return text.replace(
+        _UV_CACHE_CHECK, f"{_UV_CACHE_CHECK}\n    return 0\n}}\n\npwshpy_uv_cache_distrust_on_host() {{"
+    )
+
+
 def _force_probe(
-    runner: Path, *, as_root: bool | None, real_data_home: bool = False, judge_cache: bool = False
+    runner: Path,
+    *,
+    as_root: bool | None,
+    real_data_home: bool = False,
+    judge_cache: bool = False,
+    judge_uv_cache: bool = False,
 ) -> None:
     """Make ``runner``'s root probe answer ``as_root`` (one counted substitution); None keeps the real one.
 
@@ -161,7 +180,8 @@ def _force_probe(
     None on a root run of the suite still answers the cache-home lookup inside ``runner.parent``: the
     real probe then says root, and a root run names uv's cache from root's passwd home ([X22 C1]),
     which no uv this suite starts may write ([93], [111]). A runner forced to root takes its cache as
-    trusted (:func:`_trusting_the_cache`) unless ``judge_cache`` keeps the check ([98]).
+    trusted (:func:`_trusting_the_cache`) unless ``judge_cache`` keeps the check ([98]), and its uv
+    cache (:func:`_trusting_the_uv_cache`) unless ``judge_uv_cache`` does ([430]).
     """
     if as_root is None and RUNNING_AS_ROOT:
         text = with_account_cache_home(runner.read_text(encoding="utf-8"), runner.parent, powershell=False)
@@ -178,6 +198,8 @@ def _force_probe(
         text = without_python_dir_check(text, powershell=False)
     if as_root and not judge_cache:
         text = _trusting_the_cache(text)
+    if as_root and not judge_uv_cache:
+        text = _trusting_the_uv_cache(text)
     runner.write_text(text, encoding="utf-8")
 
 
@@ -188,12 +210,15 @@ def _pack_sh(
     as_root: bool | None = False,
     real_data_home: bool = False,
     judge_cache: bool = False,
+    judge_uv_cache: bool = False,
     **opts: object,
 ) -> Path:
     """Pack ``entry`` to a .sh runner whose root probe answers ``as_root`` (see :func:`_force_probe`)."""
     manifest = pack_script(entry, dest, options=PackOptions(format=RunnerFormat.SH, **opts))  # type: ignore[arg-type]
     runner = Path(manifest.output_path)
-    _force_probe(runner, as_root=as_root, real_data_home=real_data_home, judge_cache=judge_cache)
+    _force_probe(
+        runner, as_root=as_root, real_data_home=real_data_home, judge_cache=judge_cache, judge_uv_cache=judge_uv_cache
+    )
     return runner
 
 
@@ -1419,10 +1444,11 @@ def _python_runner(
     real_data_home: bool = False,
     entry_name: str = "which_python.py",
     judge_cache: bool = False,
+    judge_uv_cache: bool = False,
 ) -> tuple[Path, Path]:
     """A which-python .sh runner (root probe forced when ``as_root``) and a uv it trusts, in a tree this
     test owns that counts as root's. ``source`` replaces the packed script, ``entry_name`` names it;
-    ``real_data_home`` and ``judge_cache`` as for :func:`_force_probe`."""
+    ``real_data_home``, ``judge_cache`` and ``judge_uv_cache`` as for :func:`_force_probe`."""
     entry = tmp_path / entry_name
     entry.write_text(source)
     runner = _pack_sh(
@@ -1432,6 +1458,7 @@ def _python_runner(
         with_packages=list(with_packages),
         real_data_home=real_data_home,
         judge_cache=judge_cache,
+        judge_uv_cache=judge_uv_cache,
     )
     text = runner.read_text(encoding="utf-8")
     assert text.count(str(_SYSTEM_WIDE_UV)) == 1
@@ -1775,6 +1802,38 @@ def test_as_root_uv_caches_in_the_accounts_own_cache_never_the_callers(tmp_path:
     account_cache = default_uv_cache_dir(tmp_path)
     assert account_cache.is_dir() is as_root, result.stderr
     assert (f"pwshpy: uv caches in {account_cache}:" in result.stderr) is as_root, result.stderr
+
+
+@pytest.mark.parametrize("where", ["private-control", "uv-cache", "account-cache-home"])
+def test_as_root_a_uv_cache_another_account_can_modify_is_refused(tmp_path: Path, where: str) -> None:
+    """[430]: as root the uv cache the run names (<account cache>/uv, [X22 C1]) is judged before uv runs,
+    the directory and every one above it, as a uv is: uv runs the wheels and script environments it keeps
+    there as root. World-writable, the run stops with 127 naming the directory and runs nothing; the
+    private control passes the check and names the cache it uses."""
+    runner, uv = _python_runner(tmp_path, as_root=True, judge_uv_cache=True)
+    account = tmp_path / "default-cache"
+    uv_cache = default_uv_cache_dir(tmp_path)
+    opened = account
+    if where == "account-cache-home":
+        _cache_root(account, mode=0o777)
+    else:
+        _cache_root(account, mode=0o755)
+        opened = uv_cache
+        if where == "uv-cache":
+            _cache_root(uv_cache, mode=0o777)
+    result = _run_in(
+        ["sh"], runner, "--pwshpy-no-install-uv", env=_trust_env(tmp_path, uv.parent), cwd=_work_dir(tmp_path)
+    )
+    refusal = f"pwshpy pack: refusing uv's cache directory {uv_cache}: "
+    if where == "private-control":
+        assert refusal not in result.stderr, result.stderr
+        assert f"pwshpy: uv caches in {uv_cache}:" in result.stderr, result.stdout + result.stderr
+        return
+    assert result.returncode == 127, result.stdout + result.stderr
+    line = next((line for line in result.stderr.splitlines() if refusal in line), "")
+    assert f"{opened} is writable by every account" in line, result.stderr
+    assert "pwshpy: uv caches in" not in result.stderr, result.stderr
+    assert _reported_python(result) is None, result.stdout
 
 
 @pytest.mark.parametrize("as_root", [True, False], ids=["root", "not-root-control"])

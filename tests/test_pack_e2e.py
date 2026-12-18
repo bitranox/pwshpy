@@ -1939,7 +1939,9 @@ _WHOLE_RUNNER_SUBSTITUTIONS = (
 )
 
 
-def _whole_runner_stand_in(runner: Path, output: Path, *, elevated: str = "$false", judge_cache: bool = False) -> Path:
+def _whole_runner_stand_in(
+    runner: Path, output: Path, *, elevated: str = "$false", judge_cache: bool = False, judge_uv_cache: bool = False
+) -> Path:
     """Turn a whole packed runner into a Windows-relaunch stand-in that runs its REAL body.
 
     Three exact, counted substitutions and nothing else: the host is declared Windows so the UAC
@@ -1950,13 +1952,16 @@ def _whole_runner_stand_in(runner: Path, output: Path, *, elevated: str = "$fals
     would. ``[bool]$PwshPyRelay`` answers "elevated" in the relaunched child only, as UAC would. A
     stand-in that can answer "elevated" also names a cache of its own ([X22 C1], see
     :func:`elevation_doubles.with_account_cache_home`), never the real account's, and takes its pack
-    cache as trusted (:func:`_trusting_the_cache`) unless ``judge_cache`` keeps that check ([98]).
+    cache as trusted (:func:`_trusting_the_cache`) unless ``judge_cache`` keeps that check ([98]), and
+    its uv cache (:func:`_trusting_the_uv_cache`) unless ``judge_uv_cache`` does ([430]).
     """
     text = runner.read_text(encoding="utf-8")
     if elevated != "$false":
         text = with_account_cache_home(text, output.parent, powershell=True)
         if not judge_cache:
             text = _trusting_the_cache(text)
+        if not judge_uv_cache:
+            text = _trusting_the_uv_cache(text)
     probe = (
         "function Test-PwshPyElevated {",
         f"function Test-PwshPyElevated {{\n    return {elevated}\n}}\n\nfunction Test-PwshPyElevatedOnHost {{",
@@ -2714,6 +2719,20 @@ def _trusting_the_cache(text: str) -> str:
     return text.replace(_CACHE_CHECK, f"{_CACHE_CHECK}\n    return ''\n}}\n\nfunction Get-PwshPyCacheDistrustOnHost {{")
 
 
+#: Where an elevated run judges uv's cache directory ([430]): taken as trusted like the pack cache unless
+#: a test is about that check (a test's cache sits below directories its own account owns, and a run that
+#: keeps the real account's cache home would judge the real one).
+_UV_CACHE_CHECK = "function Get-PwshPyUvCacheDistrust {"
+
+
+def _trusting_the_uv_cache(text: str) -> str:
+    """``text`` with the elevated run's uv-cache check answering "trusted" (one counted substitution)."""
+    assert text.count(_UV_CACHE_CHECK) == 1
+    return text.replace(
+        _UV_CACHE_CHECK, f"{_UV_CACHE_CHECK}\n    return ''\n}}\n\nfunction Get-PwshPyUvCacheDistrustOnHost {{"
+    )
+
+
 #: Where the elevated .ps1 run judges the empty file it points GIT_CONFIG_GLOBAL at (Windows).
 _GIT_CONFIG_CHECK = "$PwshPyGitGlobalWhy = Get-PwshPyEmptyFileDistrust -Path $PwshPyGitGlobal"
 
@@ -2740,6 +2759,7 @@ def _elevation_stand_in(
     real_data_home: bool = False,
     data_scratch: Path | None = None,
     judge_cache: bool = False,
+    judge_uv_cache: bool = False,
 ) -> Path:
     """The whole runner with its elevation probe answering ``elevated`` (a PowerShell expression).
 
@@ -2754,11 +2774,14 @@ def _elevation_stand_in(
     trusted (see :func:`elevation_doubles.without_python_dir_check`). ``data_scratch`` replaces
     ``output.parent`` there, for a data directory the runner file cannot sit next to (a share). A runner
     forced elevated takes its pack cache as trusted (:func:`_trusting_the_cache`) unless ``judge_cache``
-    keeps that check ([98]).
+    keeps that check ([98]), and its uv cache (:func:`_trusting_the_uv_cache`) unless ``judge_uv_cache``
+    does ([430]).
     """
     text = runner.read_text(encoding="utf-8")
     if elevated != "$false" and not judge_cache:
         text = _trusting_the_cache(text)
+    if elevated != "$false" and not judge_uv_cache:
+        text = _trusting_the_uv_cache(text)
     if elevated != "$false" and not real_data_home:
         text = with_data_home(text, data_scratch or output.parent, powershell=True)
     elif elevated != "$false":
@@ -4410,12 +4433,18 @@ def _reported_python(result: subprocess.CompletedProcess[str]) -> Path | None:
 
 
 def _python_runner(
-    tmp_path: Path, *, elevated: str, source: str = _ENTRY_REPORTING_PYTHON, with_packages: Sequence[str] = ()
+    tmp_path: Path,
+    *,
+    elevated: str,
+    source: str = _ENTRY_REPORTING_PYTHON,
+    with_packages: Sequence[str] = (),
+    judge_uv_cache: bool = False,
 ) -> tuple[Path, list[Path]]:
     """A which-python runner with its elevation probe forced, plus the PATH head holding a uv it trusts.
 
     POSIX: a stand-in uv in a tree this test owns, counted as root's. Windows: the module's uv,
-    which an elevated host already trusts. ``source`` replaces the packed script.
+    which an elevated host already trusts. ``source`` replaces the packed script; ``judge_uv_cache`` as
+    for :func:`_elevation_stand_in`.
     """
     entry = tmp_path / "which_python.py"
     entry.write_text(source)
@@ -4424,6 +4453,7 @@ def _python_runner(
         tmp_path / "python_stand_in.ps1",
         elevated=elevated,
         trust_my_uid=True,
+        judge_uv_cache=judge_uv_cache,
     )
     if sys.platform == "win32":
         return runner, [_UvLocation.directory]
@@ -5412,6 +5442,53 @@ def test_an_elevated_run_caches_in_the_accounts_own_cache_never_the_callers(tmp_
     account_cache = default_uv_cache_dir(tmp_path)
     assert account_cache.is_dir() is (elevated == "$true"), result.stderr
     assert (f"pwshpy: uv caches in {account_cache}:" in result.stderr) is (elevated == "$true"), result.stderr
+
+
+def _open_uv_cache_layout(tmp_path: Path, where: str) -> Path:
+    """Build the account cache home of an elevated stand-in with one directory others may modify.
+
+    ``where``: ``private-control`` (nothing open), ``uv-cache`` (uv's cache directory itself, below a
+    private account cache home) or ``account-cache-home`` (the directory above it; uv's cache does not
+    exist yet). Windows: Users get Modify through an inheritable grant; POSIX: mode 0777, every other
+    directory 0755 whatever the umask. Returns the directory that is open (the uv cache for the control).
+    """
+    account = tmp_path / "default-cache"
+    uv_cache = default_uv_cache_dir(tmp_path)
+    if where == "account-cache-home":
+        return _user_writable_dir(account)
+    _cache_root(account, others_can_modify=False)
+    if sys.platform != "win32":
+        account.chmod(0o755)
+    if where == "private-control":
+        return uv_cache
+    uv_cache.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        uv_cache.parent.chmod(0o755)
+    return _user_writable_dir(uv_cache)
+
+
+@pytest.mark.parametrize("where", ["private-control", "uv-cache", "account-cache-home"])
+def test_an_elevated_run_refuses_a_uv_cache_another_account_can_modify(tmp_path: Path, where: str) -> None:
+    """[430]: an elevated run judges the uv cache it names (the account's own, [X22 C1]) before uv
+    runs, the directory and every one above it, as it judges a uv: uv runs the wheels and script
+    environments it keeps there elevated. Open to another account (Users Modify on Windows, mode 0777
+    on POSIX), the run stops with 127 naming the directory and runs nothing; the private control
+    passes the check and names the cache it uses."""
+    runner, head = _python_runner(tmp_path, elevated="$true", judge_uv_cache=True)
+    opened = _open_uv_cache_layout(tmp_path, where)
+    uv_cache = default_uv_cache_dir(tmp_path)
+    environment = managed_python_env(tmp_path, managed=None)
+    result = _run_with_path(tmp_path, runner, path_first=head, env=environment, cwd=_clean_cwd(tmp_path))
+    refusal = f"pwshpy: refusing uv's cache directory {uv_cache}: "
+    if where == "private-control":
+        assert refusal not in result.stderr, result.stderr
+        assert f"pwshpy: uv caches in {uv_cache}:" in result.stderr, result.stdout + result.stderr
+        return
+    assert result.returncode == 127, result.stdout + result.stderr
+    line = next((line for line in result.stderr.splitlines() if refusal in line), "")
+    assert str(opened) in line.removeprefix(refusal), result.stderr
+    assert "pwshpy: uv caches in" not in result.stderr, result.stderr
+    assert _reported_python(result) is None, result.stdout
 
 
 @pytest.mark.local_only

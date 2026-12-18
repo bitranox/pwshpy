@@ -681,7 +681,14 @@ Details worth knowing:
   the way it names the managed-Python directory, so not uv's default, which would follow
   `XDG_CACHE_HOME` or `HOME` (POSIX; `sudo -E` or `env_keep` can hand both over) or `LOCALAPPDATA`
   (Windows): `<LocalAppData>\uv\cache` on Windows, the LocalAppData known folder of the running
-  token, and `<home>/.cache/uv` on POSIX, the home the passwd database records. A custom install
+  token, and `<home>/.cache/uv` on POSIX, the home the passwd database records. uv runs the wheels
+  and script environments it keeps there elevated, so that directory and every directory above it
+  (the nearest that exists, before the first run) pass the same check as the directory holding uv;
+  one another account can modify stops the run with
+  `pwshpy: refusing uv's cache directory <dir>: <reason>` (the `.sh`: `pwshpy pack: refusing ...`)
+  and exit code 127. The entries below it are not judged: an account's uv cache holds hundreds of
+  thousands of them, and only an account the directory already trusts can give another account
+  rights below it. A custom install
   directory, download mirror, package index or cache directory cannot be configured for it. A
   directory named `C:\uv.toml` therefore no longer stops elevated `.ps1` runs. The packed script
   still runs in your directory: uv runs the generated shim, which changes back to it first, or stops

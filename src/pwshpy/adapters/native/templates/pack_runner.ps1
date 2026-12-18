@@ -62,8 +62,9 @@
     searches it (uv runs every Python it finds there), or the run exits 127; uv starts in a
     directory only administrators can write (/ on POSIX, System32 on Windows), and the script itself
     still runs in your directory. uv's cache is the running account's own too (the LocalAppData
-    known folder on Windows, <home from the passwd database>/.cache on POSIX; named on stderr).
-    Every uv call an elevated run makes reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV,
+    known folder on Windows, <home from the passwd database>/.cache on POSIX; named on stderr), and
+    it and every directory above it pass the same check as uv's directory, or the run exits 127
+    (the entries below it are not judged). Every uv call an elevated run makes reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV,
     CONDA_PREFIX, UV_MANAGED_PYTHON, UV_NO_MANAGED_PYTHON, UV_PYTHON_INSTALL_DIR, UV_CONFIG_FILE,
     UV_PYTHON_INSTALL_MIRROR, UV_PYTHON_DOWNLOADS_JSON_URL, UV_ASTRAL_MIRROR_URL,
     UV_PYPY_INSTALL_MIRROR, UV_GRAALPY_INSTALL_MIRROR, UV_PYODIDE_INSTALL_MIRROR, PYTHONHOME,
@@ -1764,9 +1765,19 @@ function Get-PwshPyPythonDirDistrust {
     # EXECUTES every interpreter it considers there to ask its version, so a .pth planted in one's
     # site-packages would run elevated before any check of the path uv answers (measured with uv
     # 0.13): the directory is judged before uv starts, as a uv is, itself and every directory above
-    # it, and then everything below it (Get-PwshPyPythonTreeDistrust). One that does not exist yet is
-    # judged by the nearest one that does, where `uv python install` will create it; it holds no
-    # install yet.
+    # it (Get-PwshPyDirChainDistrust), and then everything below it (Get-PwshPyPythonTreeDistrust). One
+    # that does not exist yet holds no install yet.
+    $why = Get-PwshPyDirChainDistrust -Path $Path
+    if ($why -or -not (Test-Path -LiteralPath $Path)) { return $why }
+    return (Get-PwshPyPythonTreeDistrust -Path $Path)
+}
+
+function Get-PwshPyDirChainDistrust {
+    param([string] $Path)
+
+    # Why the directory $Path, or a directory above it, lets an account other than the trusted ones add,
+    # remove, rename or redirect an entry, or ''. Nothing below $Path is judged. One that does not exist
+    # yet is judged by the nearest one that does, where the program that needs it will create it.
     $directory = $Path
     while (-not (Test-Path -LiteralPath $directory)) {
         $parent = [IO.Path]::GetDirectoryName($directory)
@@ -1777,11 +1788,21 @@ function Get-PwshPyPythonDirDistrust {
         # A root is judged here without the walk, so the walk's network rule is asked for too.
         $why = Get-PwshPyNetworkDistrust -Path $directory
         if (-not $why) { $why = Get-PwshPyLeafDistrust -Path $directory -Directory $true }
-    } else {
-        $why = Get-PwshPyUvDistrust -Path $directory -Directory $true
+        return $why
     }
-    if ($why -or $directory -ne $Path) { return $why }
-    return (Get-PwshPyPythonTreeDistrust -Path $Path)
+    return (Get-PwshPyUvDistrust -Path $directory -Directory $true)
+}
+
+function Get-PwshPyUvCacheDistrust {
+    param([string] $Path)
+
+    # Why an elevated run must not hand uv the cache directory $Path, or '' ([430]). uv keeps built
+    # wheels and the script's environments there and runs them elevated, so whoever can add, swap or
+    # rename an entry of the directory, or of one above it, decides what runs. The directory and every
+    # one above it are judged (Get-PwshPyDirChainDistrust), the entries below it are not: an account's
+    # uv cache holds hundreds of thousands of them (listing one took 58 s), and only an account the
+    # directory already trusts can have given another account rights below it.
+    return (Get-PwshPyDirChainDistrust -Path $Path)
 }
 
 function Get-PwshPyCacheDistrust {
@@ -2751,6 +2772,16 @@ try {
             # wheels run elevated. uv's own layout below the folder: uv\cache on Windows, uv on POSIX.
             $PwshPyUvCache = Join-Path (Get-PwshPyAccountCacheHome) 'uv'
             if ($PwshPyOnWindows) { $PwshPyUvCache = Join-Path $PwshPyUvCache 'cache' }
+            $PwshPyUvCacheWhy = Get-PwshPyUvCacheDistrust -Path $PwshPyUvCache
+            if ($PwshPyUvCacheWhy) {
+                if ($PwshPyOnWindows) {
+                    $PwshPyUvCacheRemedy = "take every other account's write access off the path named above"
+                } else {
+                    $PwshPyUvCacheRemedy = 'make the path named above root''s alone (chown root, chmod go-w on it)'
+                }
+                Write-PwshPyFailure "pwshpy: refusing uv's cache directory ${PwshPyUvCache}: $PwshPyUvCacheWhy (an elevated run lets uv cache only in a directory no other account can modify, nor any directory above it): $PwshPyUvCacheRemedy"
+                exit 127
+            }
             Set-Item -LiteralPath 'Env:UV_CACHE_DIR' -Value $PwshPyUvCache
             Write-PwshPyNotice "pwshpy: uv caches in ${PwshPyUvCache}: an elevated run uses the running account's own cache directory"
             # POSIX: the home too ([159], user decision: own HOME for uv), as the .sh root run. uv and the git

@@ -16,6 +16,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   script's words, so the elevated child reads them the same way. Put `--` in front of forwarded words;
   after `&` in PowerShell quote it (`& .\tool.ps1 '--' @words`), since PowerShell drops a bare `--`.
 
+- An elevated run (UAC, SYSTEM or root, both runners) named uv's cache directory, the running
+  account's own, without judging it, while it judged the pack cache, uv and uv's managed-Python
+  directory. uv runs the wheels and script environments it keeps there with the elevated rights, so
+  an account that could change that directory or one above it decided what ran. The directory and
+  every directory above it now pass the same check as the directory holding uv, or the run stops with
+  `refusing uv's cache directory <dir>: <reason>` and exit code 127. The entries below it are not
+  judged.
+
 ### Changed
 
 - The `.ps1` no longer passes a `--` that comes before every script argument on to the script (the

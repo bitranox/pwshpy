@@ -7089,7 +7089,8 @@ def test_no_install_uv_refuses_an_old_uv_without_updating_it(tmp_path: Path) -> 
         "-PwshPyNoInstallUv was given: update it (uv self update) or install a current uv from https://astral.sh/uv"
     )
     assert failure in result.stderr.splitlines(), result.stderr
-    assert _calls(record) == ["--version"], _calls(record)
+    # Only asked for its version (the search for a current uv asks too): never updated, never run.
+    assert set(_calls(record)) == {"--version"}, _calls(record)
 
 
 @pytest.mark.parametrize("min_uv", ["0.13.15", "none"], ids=["minimum", "none"])

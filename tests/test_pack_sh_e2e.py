@@ -3444,7 +3444,7 @@ def test_an_old_uv_on_path_gives_way_to_the_uv_an_earlier_run_installed(tmp_path
     """The uv an earlier run installed sits in the installer's folder (``$HOME/.local/bin``), which PATH
     need not name: it runs the script, and uv's installer does not run again."""
     old, old_record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV)
-    current, current_record = _versioned_uv(tmp_path / "home" / ".local" / "bin", version=_MIN_UV, updates_to=_MIN_UV)
+    _, current_record = _versioned_uv(tmp_path / "home" / ".local" / "bin", version=_MIN_UV, updates_to=_MIN_UV)
     runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=None)
     result = _min_uv_run(["sh"], tmp_path, runner, old.parent)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -3553,7 +3553,8 @@ def test_no_install_uv_refuses_an_old_uv_without_updating_it(tmp_path: Path) -> 
         "https://astral.sh/uv"
     )
     assert failure in result.stderr.splitlines(), result.stderr
-    assert _calls(record) == ["--version"], _calls(record)
+    # Only asked for its version (the search for a current uv asks too): never updated, never run.
+    assert set(_calls(record)) == {"--version"}, _calls(record)
 
 
 @pytest.mark.parametrize("min_uv", ["0.13.15", "none"], ids=["minimum", "none"])

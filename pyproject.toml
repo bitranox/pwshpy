@@ -90,12 +90,12 @@ journald = [
   "systemd-python>=235; sys_platform == 'linux'",
 ]
 dev = [
-  # Capped below 9.2 (backlog [416]): pytest 9.2.0 with pytest-xdist 3.8.0 ignores xdist_group,
-  # which serialises the tests sharing a real account's pack cache, and the run stays green.
-  # Lift the cap only when a newer pytest or pytest-xdist shows @real-account-cache-home node ids
-  # under `pytest -n 4 --dist loadgroup -v`.
-  "pytest>=9.1.1,<9.2",
+  "pytest>=9.2.0",
   "pytest-cov>=7.1.0",
+  # Keep pytest-xdist at 3.9.0 or later: with pytest 9.2+ an older xdist ignores xdist_group
+  # (pytest-xdist issue #1386), which serialises the tests sharing a real account's pack cache,
+  # and the run stays green. xdist 3.9.0 adds no "@<group>" suffix to node ids, so check grouping
+  # by the worker: under `pytest -n 4 --dist loadgroup -v` every test of the group shows one [gwN].
   "pytest-xdist>=3.9.0",
   "hypothesis>=6.168.5",
   "ruff>=0.17.7",

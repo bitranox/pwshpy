@@ -6957,6 +6957,55 @@ def test_a_uv_at_the_minimum_whose_self_update_fails_still_runs_with_one_notice(
     assert not _installer_ran(tmp_path), "the runner ran uv's installer"
 
 
+def test_an_old_uv_first_on_path_gives_way_to_a_current_uv_later_on_path(tmp_path: Path) -> None:
+    """The field case of a PC with an old uv.exe copied into a folder on the machine PATH: a current uv
+    later on PATH runs the script, `uv self update` runs on it, not on the old one, the run stays quiet,
+    and nothing is installed. Before, every start downloaded a fresh uv."""
+    old, old_record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV)
+    current, current_record = _versioned_uv(tmp_path / "current-bin", version=_MIN_UV, updates_to=_MIN_UV)
+    runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=None)
+    result = _min_uv_run(tmp_path, runner, old.parent, current.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _pwshpy_lines(result) == [], result.stderr
+    assert not _installer_ran(tmp_path), "the runner ran uv's installer"
+    assert "self" not in _calls(old_record) and "run" not in _calls(old_record), _calls(old_record)
+    calls = _calls(current_record)
+    assert "self" in calls and "run" in calls and calls.index("self") < calls.index("run"), calls
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32", reason="the Windows fixed places name uv.exe; the stand-in is uv.cmd")
+def test_an_old_uv_on_path_gives_way_to_the_uv_an_earlier_run_installed(tmp_path: Path) -> None:
+    """The uv an earlier run installed sits in the installer's folder (``.local/bin`` of the home), which
+    PATH need not name: it runs the script, and uv's installer does not run again."""
+    old, old_record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV)
+    staged, _ = _versioned_uv(tmp_path / "staged-bin", version=_MIN_UV, updates_to=_MIN_UV)
+    local_bin = tmp_path / "home" / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    installed = local_bin / staged.name
+    shutil.copy2(staged, installed)
+    record = local_bin / "calls.txt"
+    installed.write_bytes(installed.read_bytes().replace(str(staged.parent).encode(), str(local_bin).encode()))
+    runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=None)
+    result = _min_uv_run(tmp_path, runner, old.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not _installer_ran(tmp_path), "the runner ran uv's installer"
+    assert "run" not in _calls(old_record), _calls(old_record)
+    assert "run" in _calls(record), _calls(record)
+
+
+def test_no_install_uv_takes_a_current_uv_later_on_path_over_an_old_first_one(tmp_path: Path) -> None:
+    """-PwshPyNoInstallUv with an old uv first on PATH and a current one later: the current one runs the
+    script without `uv self update`, rather than the run stopping with 127."""
+    old, old_record = _versioned_uv(tmp_path / "old-bin", version=_OLD_UV)
+    current, current_record = _versioned_uv(tmp_path / "current-bin", version=_MIN_UV, updates_to=_CURRENT_UV)
+    runner = _min_uv_runner(tmp_path, min_uv=_MIN_UV, installs=None)
+    result = _min_uv_run(tmp_path, runner, old.parent, current.parent, install=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "run" not in _calls(old_record), _calls(old_record)
+    assert "self" not in _calls(current_record) and "run" in _calls(current_record), _calls(current_record)
+
+
 def test_no_install_uv_runs_a_uv_at_the_minimum_without_updating_it(tmp_path: Path) -> None:
     """-PwshPyNoInstallUv changes nothing about uv: a uv that meets the minimum runs the script, and
     `uv self update` is never called."""

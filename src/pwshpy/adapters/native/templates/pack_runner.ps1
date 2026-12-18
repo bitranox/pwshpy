@@ -1134,6 +1134,17 @@ function Resolve-PwshPyCurrentUv {
     # stops with 127. -PwshPyNoInstallUv changes nothing about uv: no update, $Uv when it meets the
     # minimum, else 127.
     $before = Get-PwshPyUvVersion -Uv $Uv
+    if (-not (Test-PwshPyVersionAtLeast -Version $before -Minimum $PwshPyMinUv)) {
+        # An old uv found first (one copied by hand into a folder on the machine PATH, which cannot
+        # update itself) gives way to a uv later on PATH or in an install folder that already meets the
+        # minimum, such as the one an earlier run installed: judged only by the first, every start
+        # downloaded uv again. Taken without a line: the old uv is not this script's to report.
+        $current = Get-PwshPyUvPath -Elevated $Elevated -Minimum $PwshPyMinUv
+        if ($current) {
+            $Uv = $current
+            $before = Get-PwshPyUvVersion -Uv $Uv
+        }
+    }
     $remedy = 'update it (uv self update) or install a current uv from https://astral.sh/uv'
     if ($NoInstall) {
         if (Test-PwshPyVersionAtLeast -Version $before -Minimum $PwshPyMinUv) { return $Uv }

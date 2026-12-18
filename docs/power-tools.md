@@ -410,8 +410,12 @@ the uv that packing machine runs (the `UV` variable uv sets for the programs it 
 are padded with zeros), or record none with `--min-uv none`. When `pack` finds no uv to ask, it
 records none and says so on stderr. The runner compares the uv it found with that minimum number by
 number, reading the leading `X.Y.Z` of `uv --version` (a build suffix such as `+3` or `-rc.1` does
-not count). Before it compares, the runner runs `uv self update` once on the uv it found, at every
-start, so a uv that already meets the minimum still gets uv's fixes. That costs a network round trip
+not count). When the uv it found first is older than the minimum, the runner first looks for one
+that is not, further on `PATH` and in the folders uv's installer uses (in an elevated run also
+passing the trust rule below), and takes that one without a line: an old uv early on `PATH` that
+cannot update itself (a `uv.exe` copied by hand into a machine-wide folder) then no longer makes every
+start install uv again. Before it compares, the runner runs `uv self update` once on the uv it took, at
+every start, so a uv that already meets the minimum still gets uv's fixes. That costs a network round trip
 per start; an update that changes nothing writes nothing, one that does writes `pwshpy: uv self
 update brought the uv at <path> from <old> to <new>`, and a failed one (a uv a package manager
 installed refuses it, a machine without internet fails it) writes `pwshpy: uv self update failed
@@ -422,7 +426,8 @@ as when no uv is found, and runs the script with the first uv of the minimum or 
 then finds (in an elevated run also passing the trust rule below); without one the run stops with
 exit code 127, naming the version found, the minimum and the remedy. A uv the installer has just put
 there is not updated again. `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` changes nothing about
-uv: no update, a uv at or above the minimum runs, an older one stops the run with 127. A
+uv: no update, a uv at or above the minimum runs (also one found further on, as above), an older one
+stops the run with 127. A
 `-PwshPyUv` / `--pwshpy-uv` path is used as given; a runner with no minimum never asks uv's version
 and never updates it.
 

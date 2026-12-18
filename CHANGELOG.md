@@ -6,6 +6,16 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- A runner packed with a minimum uv installed uv again on every start when the first uv on `PATH` was
+  older than the minimum and could not update itself (a `uv.exe` copied by hand into a machine-wide
+  folder), although a current uv was further on `PATH` or in the folder an earlier run had installed
+  one into. Both runners now take a uv that already meets the minimum, found further on `PATH` or in
+  uv's install folders, before they install one; `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` takes
+  it too instead of stopping with 127. The `.sh` runner without root also looked at the first uv on
+  `PATH` only, so after installing one it stopped with 127 when an old uv came earlier on `PATH`.
+
 ## [1.20.1] - 2026-12-17
 
 ### Fixed

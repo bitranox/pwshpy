@@ -529,17 +529,22 @@ pwshpy_uv_home() {
 # after a fresh install, the first such uv that is that version or later.
 pwshpy_find_uv() {
     _fu_min=${1:-}
-    if [ "$PWSHPY_AS_ROOT" != "1" ]; then
-        if _fu_first=$(command -v uv 2>/dev/null) && pwshpy_uv_meets "$_fu_first" "$_fu_min"; then
+    if [ "$PWSHPY_AS_ROOT" != "1" ] && [ -z "$_fu_min" ]; then
+        if _fu_first=$(command -v uv 2>/dev/null); then
             printf '%s' "$_fu_first"
             return 0
         fi
     else
+        # As root, or with a minimum: every directory PATH names, in order. With a minimum an old uv
+        # early on PATH (one that cannot update itself) must not hide a current one later on it, or
+        # every start installs uv again.
+        _fu_path=$PATH
+        [ "$PWSHPY_AS_ROOT" = "1" ] && _fu_path=$PWSHPY_CALLER_PATH
         _fu_oldifs=$IFS
         IFS=:
         set -f
-        # The caller's PATH, not the fixed one this root run executes its helpers from.
-        for _fu_dir in $PWSHPY_CALLER_PATH; do
+        # As root the caller's PATH, not the fixed one this root run executes its helpers from.
+        for _fu_dir in $_fu_path; do
             # The list is split once, up front; the body runs with the caller's IFS and globbing.
             IFS=$_fu_oldifs
             set +f
@@ -648,6 +653,14 @@ pwshpy_uv_self_update() {
 # minimum, else 127.
 pwshpy_require_current_uv() {
     _cu_before=$(pwshpy_uv_version "$PWSHPY_UV")
+    # An old uv found first (one that cannot update itself) gives way to a uv later on PATH or in an
+    # install folder that already meets the minimum, such as the one an earlier run installed: judged
+    # only by the first, every start downloaded uv again. Taken without a line: the old uv is not this
+    # script's to report.
+    if ! pwshpy_version_at_least "$_cu_before" "$PWSHPY_MIN_UV" && _cu_current=$(pwshpy_find_uv "$PWSHPY_MIN_UV"); then
+        PWSHPY_UV=$_cu_current
+        _cu_before=$(pwshpy_uv_version "$PWSHPY_UV")
+    fi
     _cu_remedy="update it (uv self update) or install a current uv from https://astral.sh/uv"
     if [ "$PWSHPY_NO_INSTALL_UV" = "1" ]; then
         pwshpy_version_at_least "$_cu_before" "$PWSHPY_MIN_UV" && return 0

@@ -36,6 +36,15 @@
                             with `pwshpy pack --elevate` does this without the switch
                             (-PwshPyInfo shows "elevate : yes" then)
         -PwshPyUv PATH      run the uv at this absolute path instead of searching for one
+        --                  end of these switches: every word after it goes to the script
+
+    The switches are read anywhere on the line and in any case, up to the first `--`. A `--` that
+    comes before every script argument is the wrapper's and is not passed on (call the file with
+    `-- --` to hand the script a leading `--`); one after a script argument reaches the script, as
+    `tool a -- b` always did. Forwarding words you did not write yourself (another user's command,
+    a value from a file), put `--` in front of them, so none of them is read as a switch of this
+    wrapper. From a PowerShell prompt or script quote it: `& .\tool.ps1 '--' @words`, because
+    PowerShell drops a bare `--` before the script sees it (`pwsh -File` passes it on as typed).
 
     Run elevated (an administrator token, SYSTEM, or root), it only runs a uv that no other account
     can modify: neither the file nor the directory holding it may be owned by, or grant write access
@@ -53,8 +62,9 @@
     searches it (uv runs every Python it finds there), or the run exits 127; uv starts in a
     directory only administrators can write (/ on POSIX, System32 on Windows), and the script itself
     still runs in your directory. uv's cache is the running account's own too (the LocalAppData
-    known folder on Windows, <home from the passwd database>/.cache on POSIX; named on stderr).
-    Every uv call an elevated run makes reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV,
+    known folder on Windows, <home from the passwd database>/.cache on POSIX; named on stderr), and
+    it and every directory above it pass the same check as uv's directory, or the run exits 127
+    (the entries below it are not judged). Every uv call an elevated run makes reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV,
     CONDA_PREFIX, UV_MANAGED_PYTHON, UV_NO_MANAGED_PYTHON, UV_PYTHON_INSTALL_DIR, UV_CONFIG_FILE,
     UV_PYTHON_INSTALL_MIRROR, UV_PYTHON_DOWNLOADS_JSON_URL, UV_ASTRAL_MIRROR_URL,
     UV_PYPY_INSTALL_MIRROR, UV_GRAALPY_INSTALL_MIRROR, UV_PYODIDE_INSTALL_MIRROR, PYTHONHOME,
@@ -1755,9 +1765,19 @@ function Get-PwshPyPythonDirDistrust {
     # EXECUTES every interpreter it considers there to ask its version, so a .pth planted in one's
     # site-packages would run elevated before any check of the path uv answers (measured with uv
     # 0.13): the directory is judged before uv starts, as a uv is, itself and every directory above
-    # it, and then everything below it (Get-PwshPyPythonTreeDistrust). One that does not exist yet is
-    # judged by the nearest one that does, where `uv python install` will create it; it holds no
-    # install yet.
+    # it (Get-PwshPyDirChainDistrust), and then everything below it (Get-PwshPyPythonTreeDistrust). One
+    # that does not exist yet holds no install yet.
+    $why = Get-PwshPyDirChainDistrust -Path $Path
+    if ($why -or -not (Test-Path -LiteralPath $Path)) { return $why }
+    return (Get-PwshPyPythonTreeDistrust -Path $Path)
+}
+
+function Get-PwshPyDirChainDistrust {
+    param([string] $Path)
+
+    # Why the directory $Path, or a directory above it, lets an account other than the trusted ones add,
+    # remove, rename or redirect an entry, or ''. Nothing below $Path is judged. One that does not exist
+    # yet is judged by the nearest one that does, where the program that needs it will create it.
     $directory = $Path
     while (-not (Test-Path -LiteralPath $directory)) {
         $parent = [IO.Path]::GetDirectoryName($directory)
@@ -1768,11 +1788,21 @@ function Get-PwshPyPythonDirDistrust {
         # A root is judged here without the walk, so the walk's network rule is asked for too.
         $why = Get-PwshPyNetworkDistrust -Path $directory
         if (-not $why) { $why = Get-PwshPyLeafDistrust -Path $directory -Directory $true }
-    } else {
-        $why = Get-PwshPyUvDistrust -Path $directory -Directory $true
+        return $why
     }
-    if ($why -or $directory -ne $Path) { return $why }
-    return (Get-PwshPyPythonTreeDistrust -Path $Path)
+    return (Get-PwshPyUvDistrust -Path $directory -Directory $true)
+}
+
+function Get-PwshPyUvCacheDistrust {
+    param([string] $Path)
+
+    # Why an elevated run must not hand uv the cache directory $Path, or '' ([430]). uv keeps built
+    # wheels and the script's environments there and runs them elevated, so whoever can add, swap or
+    # rename an entry of the directory, or of one above it, decides what runs. The directory and every
+    # one above it are judged (Get-PwshPyDirChainDistrust), the entries below it are not: an account's
+    # uv cache holds hundreds of thousands of them (listing one took 58 s), and only an account the
+    # directory already trusts can have given another account rights below it.
+    return (Get-PwshPyDirChainDistrust -Path $Path)
 }
 
 function Get-PwshPyCacheDistrust {
@@ -2262,8 +2292,22 @@ function Hide-PwshPyRelaySpinner {
     $Spinner.Frame = -1
 }
 
+function Get-PwshPyRelaySink {
+    # Where the parent writes the text it relays ([440]). On a console, through PowerShell as ever. To
+    # a redirected stream (a pipe, a file), as UTF-8 bytes on the raw stream: the console's own writers
+    # encode with the console's output code page, so an 'ae' umlaut the script printed reached a caller
+    # reading the pipe as one OEM byte (0x84 in code page 850, measured with pwsh 7 and 5.1). A run that
+    # is not elevated hands the caller the script's own bytes, UTF-8 from Python 3.15 on (and in the
+    # relay child, PYTHONUTF8), so the relay writes those. Not by setting [Console]::OutputEncoding: that
+    # changes the console's code page, which stays changed in the caller's window after the run.
+    $sink = @{ Out = $null; Err = $null; Encoding = (New-Object Text.UTF8Encoding $false) }
+    if ([Console]::IsOutputRedirected) { $sink.Out = [Console]::OpenStandardOutput() }
+    if ([Console]::IsErrorRedirected) { $sink.Err = [Console]::OpenStandardError() }
+    return $sink
+}
+
 function Write-PwshPyRelayStep {
-    param([hashtable[]] $Readers, [hashtable] $Spinner, [bool] $Final)
+    param([hashtable[]] $Readers, [hashtable] $Spinner, [hashtable] $Sink, [bool] $Final)
 
     # Prints what the child added to each relay file since the last step, each where it went before
     # the relay was live: the script's stdout to stdout, the notices and its stderr to stderr. Notices
@@ -2273,7 +2317,16 @@ function Write-PwshPyRelayStep {
         $text = Read-PwshPyRelayText -Reader $reader -Final $Final
         if (-not $text) { continue }
         Hide-PwshPyRelaySpinner -Spinner $Spinner
-        if ($reader.ToError) { [Console]::Error.Write($text) } else { Write-Host $text -NoNewline }
+        if ($reader.ToError) { $raw = $Sink.Err } else { $raw = $Sink.Out }
+        if ($null -ne $raw) {
+            $bytes = $Sink.Encoding.GetBytes($text)
+            $raw.Write($bytes, 0, $bytes.Length)
+            $raw.Flush()
+        } elseif ($reader.ToError) {
+            [Console]::Error.Write($text)
+        } else {
+            Write-Host $text -NoNewline
+        }
         if (-not $reader.ToError -or $Spinner.ErrorOnConsole) {
             $last = $text[$text.Length - 1]
             $Spinner.AtLineStart = ($last -eq "`n")
@@ -2411,9 +2464,10 @@ function Invoke-PwshPyElevated {
         (Get-PwshPyRelayReader -Path "$relay.err" -ToError $true)
     )
     $spinner = Get-PwshPyRelaySpinner
+    $sink = Get-PwshPyRelaySink
     try {
-        while (-not $process.WaitForExit(100)) { Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Final $false }
-        Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Final $true
+        while (-not $process.WaitForExit(100)) { Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Sink $sink -Final $false }
+        Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Sink $sink -Final $true
     } finally {
         Hide-PwshPyRelaySpinner -Spinner $spinner
         # Stopped here (Ctrl+C) while the child still runs: it carries on in its own window, so say so.
@@ -2523,6 +2577,12 @@ try {
     $PwshPyExpectRelayCwd = $false
     $PwshPyExpectRelayCwdUnc = $false
     $PwshPyExpectUv = $false
+    # The first '--' ends the runner's switches ([420]): every word after it is the script's, whatever it
+    # looks like, so a caller forwarding words it did not write (an updater rerunning a user's command)
+    # puts '--' in front of them and none of them can pick the uv, clean the cache or fake the relaunch.
+    # Like the .sh runner it is consumed only when no script argument came before it, so a script that
+    # takes '--' itself (tool a -- b) still gets it; a script that needs a leading '--' is called with two.
+    $PwshPySwitchesEnded = $false
 
     foreach ($argument in $args) {
         $text = [string]$argument
@@ -2534,6 +2594,12 @@ try {
             $PwshPyExpectUv = $false
             [void]$PwshPyRelaunchSwitches.Add('-PwshPyUv')
             [void]$PwshPyRelaunchSwitches.Add($text)
+            continue
+        }
+        if ($PwshPySwitchesEnded) { [void]$PwshPyRest.Add($text); continue }
+        if ($text -ceq '--') {
+            $PwshPySwitchesEnded = $true
+            if ($PwshPyRest.Count -gt 0) { [void]$PwshPyRest.Add($text) }
             continue
         }
         switch -Exact ($text) {
@@ -2596,7 +2662,8 @@ try {
         # what the elevation gave it, so one that did not end up elevated (sudo's runas_default naming
         # another account) cannot ask again and again in a file packed to elevate by default.
         if ($PwshPyWantElevate -and -not $PwshPyRelay -and -not $PwshPyRelaunched -and -not (Test-PwshPyElevated)) {
-            exit (Invoke-PwshPyElevated -ForwardArgs (@($PwshPyRelaunchSwitches.ToArray()) + $PwshPyForward))
+            # '--' before the script's words, so the relaunched runner reads none of them as its own switch.
+            exit (Invoke-PwshPyElevated -ForwardArgs (@($PwshPyRelaunchSwitches.ToArray()) + @('--') + $PwshPyForward))
         }
 
         # Asked after any relaunch: the trust rule applies to whatever runs elevated, UAC, SYSTEM
@@ -2729,6 +2796,16 @@ try {
             # wheels run elevated. uv's own layout below the folder: uv\cache on Windows, uv on POSIX.
             $PwshPyUvCache = Join-Path (Get-PwshPyAccountCacheHome) 'uv'
             if ($PwshPyOnWindows) { $PwshPyUvCache = Join-Path $PwshPyUvCache 'cache' }
+            $PwshPyUvCacheWhy = Get-PwshPyUvCacheDistrust -Path $PwshPyUvCache
+            if ($PwshPyUvCacheWhy) {
+                if ($PwshPyOnWindows) {
+                    $PwshPyUvCacheRemedy = "take every other account's write access off the path named above"
+                } else {
+                    $PwshPyUvCacheRemedy = 'make the path named above root''s alone (chown root, chmod go-w on it)'
+                }
+                Write-PwshPyFailure "pwshpy: refusing uv's cache directory ${PwshPyUvCache}: $PwshPyUvCacheWhy (an elevated run lets uv cache only in a directory no other account can modify, nor any directory above it): $PwshPyUvCacheRemedy"
+                exit 127
+            }
             Set-Item -LiteralPath 'Env:UV_CACHE_DIR' -Value $PwshPyUvCache
             Write-PwshPyNotice "pwshpy: uv caches in ${PwshPyUvCache}: an elevated run uses the running account's own cache directory"
             # POSIX: the home too ([159], user decision: own HOME for uv), as the .sh root run. uv and the git
@@ -2943,6 +3020,14 @@ try {
         # either way is left as it is.
         if ($null -eq [Environment]::GetEnvironmentVariable('PYTHONUNBUFFERED')) {
             Set-Item -LiteralPath 'Env:PYTHONUNBUFFERED' -Value '1'
+        }
+        # The parent reads the relay files as UTF-8 ([440]). A Python before 3.15 writes a file or pipe
+        # in the ANSI code page unless UTF-8 mode is on, so an 'ae' umlaut arrived as the replacement
+        # character (measured with 3.11); 3.15 has UTF-8 mode on by default. UTF-8 mode, not just
+        # PYTHONIOENCODING: a Python the script starts inherits the variable, and in UTF-8 mode the
+        # script also decodes that child's output as UTF-8. One the caller set is left as it is.
+        if ($null -eq [Environment]::GetEnvironmentVariable('PYTHONUTF8')) {
+            Set-Item -LiteralPath 'Env:PYTHONUTF8' -Value '1'
         }
         exit (Invoke-PwshPyRelayedProgram -FilePath $PwshPyUv -ArgumentList $PwshPyRunArgs -StdoutPath "$PwshPyRelay.out" -StderrPath "$PwshPyRelay.err")
     }

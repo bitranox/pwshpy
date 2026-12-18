@@ -25,6 +25,12 @@
 #                            packed with `pwshpy pack --elevate` does this without the
 #                            switch (--pwshpy-info shows "elevate : yes" then)
 #     --pwshpy-uv PATH       run the uv at this absolute path instead of searching for one
+#     --                     end of these switches: every word after it goes to the script
+#
+# The switches are read up to the first word that is not one of them (exact case); a `--` there is
+# the wrapper's and is not passed on (`-- --` hands the script a leading `--`). Forwarding words you
+# did not write yourself (another user's command, a value from a file), put `--` in front of them,
+# so none of them is read as a switch of this wrapper.
 #
 # Run as root, it only runs a uv that root owns and no other account can modify (the file, the
 # directory holding it, and every directory above that); any other uv it finds is skipped with a
@@ -37,8 +43,9 @@
 # itself still runs in your directory). That directory passes the same check before uv searches it
 # (uv runs every Python it finds there), and so does every file and directory below it (a regular
 # file named .lock aside, mode only); one another account can modify is refused with exit code 127.
-# uv's cache is root's own too (<home from the passwd database>/.cache/uv, named on stderr). Every
-# uv call it makes as root reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV, CONDA_PREFIX,
+# uv's cache is root's own too (<home from the passwd database>/.cache/uv, named on stderr), and it
+# and every directory above it pass the same check as uv's directory, or the run exits 127 (the entries
+# below it are not judged). Every uv call it makes as root reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV, CONDA_PREFIX,
 # UV_MANAGED_PYTHON, UV_NO_MANAGED_PYTHON, UV_PYTHON_INSTALL_DIR, UV_CONFIG_FILE,
 # UV_PYTHON_INSTALL_MIRROR, UV_PYTHON_DOWNLOADS_JSON_URL, UV_ASTRAL_MIRROR_URL,
 # UV_PYPY_INSTALL_MIRROR, UV_GRAALPY_INSTALL_MIRROR, UV_PYODIDE_INSTALL_MIRROR, PYTHONHOME,
@@ -1013,12 +1020,24 @@ pwshpy_python_tree_distrust() {
 # Prints why uv's managed-Python directory "$1" may not be searched as root, or nothing. `uv python
 # find` EXECUTES every interpreter it considers there to ask its version, so a .pth planted in one's
 # site-packages would run as root before any check of the path uv answers (measured with uv 0.13):
-# the directory is judged before uv starts, as a uv is, itself and every directory above it, and then
-# everything below it (pwshpy_python_tree_distrust). One that does not exist yet is judged by the
-# nearest one that does, where `uv python install` will create it; it holds no install yet. A relative
-# path is refused first: the climb towards / strips components up to the last slash, so it would never
-# end on a path that has none (and the path would name whatever the working directory holds).
+# the directory is judged before uv starts, as a uv is, itself and every directory above it
+# (pwshpy_dir_chain_distrust), and then everything below it (pwshpy_python_tree_distrust). One that
+# does not exist yet holds no install yet.
 pwshpy_python_dir_distrust() {
+    _pd_why=$(pwshpy_dir_chain_distrust "$1")
+    if [ -n "$_pd_why" ] || { [ ! -e "$1" ] && [ ! -L "$1" ]; }; then
+        printf '%s' "$_pd_why"
+        return 0
+    fi
+    pwshpy_python_tree_distrust "$1"
+}
+
+# Prints why the directory "$1", or a directory above it, lets an account other than root add, remove,
+# rename or redirect an entry, or nothing. Nothing below "$1" is judged. One that does not exist yet is
+# judged by the nearest one that does, where the program that needs it will create it. A relative path
+# is refused first: the climb towards / strips components up to the last slash, so it would never end
+# on a path that has none (and the path would name whatever the working directory holds).
+pwshpy_dir_chain_distrust() {
     case $1 in
         /*) ;;
         *)
@@ -1026,21 +1045,25 @@ pwshpy_python_dir_distrust() {
             return 0
             ;;
     esac
-    _pd_dir=$1
-    while [ ! -e "$_pd_dir" ] && [ ! -L "$_pd_dir" ]; do
-        _pd_dir=${_pd_dir%/*}
-        [ -n "$_pd_dir" ] || _pd_dir=/
+    _dc_dir=$1
+    while [ ! -e "$_dc_dir" ] && [ ! -L "$_dc_dir" ]; do
+        _dc_dir=${_dc_dir%/*}
+        [ -n "$_dc_dir" ] || _dc_dir=/
     done
-    if [ "$_pd_dir" = / ]; then
-        _pd_why=$(pwshpy_leaf_distrust /)
+    if [ "$_dc_dir" = / ]; then
+        pwshpy_leaf_distrust /
     else
-        _pd_why=$(pwshpy_uv_distrust "$_pd_dir")
+        pwshpy_uv_distrust "$_dc_dir"
     fi
-    if [ -n "$_pd_why" ] || [ "$_pd_dir" != "$1" ]; then
-        printf '%s' "$_pd_why"
-        return 0
-    fi
-    pwshpy_python_tree_distrust "$1"
+}
+
+# Prints why a root run must not hand uv the cache directory "$1", or nothing ([430]). uv keeps built
+# wheels and the script's environments there and runs them as root, so whoever can add, swap or rename
+# an entry of the directory, or of one above it, decides what runs. The directory and every one above
+# it are judged (pwshpy_dir_chain_distrust), the entries below it are not: an account's uv cache holds
+# hundreds of thousands of them, and only root can have given another account rights below it.
+pwshpy_uv_cache_distrust() {
+    pwshpy_dir_chain_distrust "$1"
 }
 
 # Runs `uv python $1 ...` started in the anchor and reading no uv.toml (--no-config, see the run
@@ -1512,6 +1535,12 @@ if [ "$PWSHPY_AS_ROOT" = "1" ]; then
     # The cache too, for the same reason: uv's default follows XDG_CACHE_HOME or HOME, which sudo -E or
     # env_keep can hand over from the caller, and cached script environments and wheels run as root.
     UV_CACHE_DIR=$PWSHPY_CACHE_HOME/uv
+    _uc_why=$(pwshpy_uv_cache_distrust "$UV_CACHE_DIR")
+    if [ -n "$_uc_why" ]; then
+        _uc_why="$_uc_why (as root uv caches only in a directory no other account can modify, nor any"
+        _uc_why="$_uc_why directory above it): make the path named above root's alone (chown root, chmod go-w on it)"
+        pwshpy_die "refusing uv's cache directory $UV_CACHE_DIR: $_uc_why" 127
+    fi
     export UV_CACHE_DIR
     printf '%s\n' "pwshpy: uv caches in $UV_CACHE_DIR: as root uv uses the running account's own cache directory" >&2
     # The home too ([159], user decision: own HOME for uv): uv and the git it runs read and write below

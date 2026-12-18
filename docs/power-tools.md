@@ -443,6 +443,7 @@ to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells 
 | `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                   |
 | `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                                            |
 | `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                        |
+| `--`                 | `--`                     | end of the artefact's switches: every word after it goes to your script (see below)                                                                                 |
 
 Details worth knowing:
 
@@ -457,6 +458,17 @@ Details worth knowing:
   outside pwshpy's reach: `pwsh -File tool.ps1 --path=C:\dir` is split by PowerShell's own
   `-Name:Value` parsing before the script sees it - use `--path C:\dir`, or call `.\tool.ps1` from a
   PowerShell prompt, where it arrives intact.
+- **`--` ends the artefact's switches.** Forwarding words you did not write yourself (another
+  user's command, a value read from a file, an updater rerunning a command), put `--` in front of
+  them: nothing after it is read as a switch, so a forwarded `-PwshPyUv` cannot pick the `uv` and a
+  forwarded `-PwshPyClean` or `-PwshPyRelay` cannot steer the run. A `--` that comes before every
+  script argument is the artefact's and is not passed on (`-- --` hands the script a leading `--`);
+  one after a script argument reaches the script, so `tool a -- b` works as before. The `.ps1` reads
+  its switches anywhere up to that `--` and in any case; the `.sh` reads them only up to the first
+  word that is not one of them, exact case. An elevated relaunch puts its own `--` before your words,
+  so the elevated child reads them the same way. PowerShell drops a bare `--` after `&` before the
+  script sees it (Windows PowerShell 5.1 and pwsh 7 alike), so from a prompt or a script quote it,
+  `& .\tool.ps1 '--' @words`; `pwsh -File tool.ps1 -- ...` passes it on as typed.
 - **Nothing the `.ps1` hands a program is globbed, on any OS.** pwsh on Linux and macOS expands
   wildcards and a leading `~` in every argument to a native program that is not a quoted literal
   in the source, a variable's value included, so the runner writes each call (`sudo` for
@@ -498,7 +510,11 @@ Details worth knowing:
   stdout and stderr to the parent byte for byte, so UTF-8 text comes back unchanged under Windows
   PowerShell 5.1 and pwsh 7 alike, and sets `PYTHONUNBUFFERED=1` for the script unless you set that
   variable yourself: Python writes its output to a file in blocks, so without it a `print()` would
-  show only when the script ended.
+  show only when the script ended. It also sets `PYTHONUTF8=1` unless you set that variable: a Python
+  before 3.15 writes a redirected stream in the ANSI code page otherwise, and the parent reads the
+  relay as UTF-8. With its own stdout or stderr redirected (a pipe, a file), the parent writes the
+  relayed text there as UTF-8, as a run that is not elevated hands over the script's own bytes; on a
+  console it writes through the console as before. It never changes the console's code page.
 - **An elevated run only runs a uv no other account can modify.** Run with an administrator token,
   as SYSTEM (a scheduled task) or as root, the runner executes uv with those rights, so a `uv` that
   another account can replace would hand that account the machine. What decides is who can write the
@@ -669,7 +685,14 @@ Details worth knowing:
   the way it names the managed-Python directory, so not uv's default, which would follow
   `XDG_CACHE_HOME` or `HOME` (POSIX; `sudo -E` or `env_keep` can hand both over) or `LOCALAPPDATA`
   (Windows): `<LocalAppData>\uv\cache` on Windows, the LocalAppData known folder of the running
-  token, and `<home>/.cache/uv` on POSIX, the home the passwd database records. A custom install
+  token, and `<home>/.cache/uv` on POSIX, the home the passwd database records. uv runs the wheels
+  and script environments it keeps there elevated, so that directory and every directory above it
+  (the nearest that exists, before the first run) pass the same check as the directory holding uv;
+  one another account can modify stops the run with
+  `pwshpy: refusing uv's cache directory <dir>: <reason>` (the `.sh`: `pwshpy pack: refusing ...`)
+  and exit code 127. The entries below it are not judged: an account's uv cache holds hundreds of
+  thousands of them, and only an account the directory already trusts can give another account
+  rights below it. A custom install
   directory, download mirror, package index or cache directory cannot be configured for it. A
   directory named `C:\uv.toml` therefore no longer stops elevated `.ps1` runs. The packed script
   still runs in your directory: uv runs the generated shim, which changes back to it first, or stops

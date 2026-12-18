@@ -25,6 +25,12 @@
 #                            packed with `pwshpy pack --elevate` does this without the
 #                            switch (--pwshpy-info shows "elevate : yes" then)
 #     --pwshpy-uv PATH       run the uv at this absolute path instead of searching for one
+#     --                     end of these switches: every word after it goes to the script
+#
+# The switches are read up to the first word that is not one of them (exact case); a `--` there is
+# the wrapper's and is not passed on (`-- --` hands the script a leading `--`). Forwarding words you
+# did not write yourself (another user's command, a value from a file), put `--` in front of them,
+# so none of them is read as a switch of this wrapper.
 #
 # Run as root, it only runs a uv that root owns and no other account can modify (the file, the
 # directory holding it, and every directory above that); any other uv it finds is skipped with a

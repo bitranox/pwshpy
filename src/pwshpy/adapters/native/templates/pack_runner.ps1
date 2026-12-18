@@ -36,6 +36,15 @@
                             with `pwshpy pack --elevate` does this without the switch
                             (-PwshPyInfo shows "elevate : yes" then)
         -PwshPyUv PATH      run the uv at this absolute path instead of searching for one
+        --                  end of these switches: every word after it goes to the script
+
+    The switches are read anywhere on the line and in any case, up to the first `--`. A `--` that
+    comes before every script argument is the wrapper's and is not passed on (call the file with
+    `-- --` to hand the script a leading `--`); one after a script argument reaches the script, as
+    `tool a -- b` always did. Forwarding words you did not write yourself (another user's command,
+    a value from a file), put `--` in front of them, so none of them is read as a switch of this
+    wrapper. From a PowerShell prompt or script quote it: `& .\tool.ps1 '--' @words`, because
+    PowerShell drops a bare `--` before the script sees it (`pwsh -File` passes it on as typed).
 
     Run elevated (an administrator token, SYSTEM, or root), it only runs a uv that no other account
     can modify: neither the file nor the directory holding it may be owned by, or grant write access
@@ -2523,6 +2532,12 @@ try {
     $PwshPyExpectRelayCwd = $false
     $PwshPyExpectRelayCwdUnc = $false
     $PwshPyExpectUv = $false
+    # The first '--' ends the runner's switches ([420]): every word after it is the script's, whatever it
+    # looks like, so a caller forwarding words it did not write (an updater rerunning a user's command)
+    # puts '--' in front of them and none of them can pick the uv, clean the cache or fake the relaunch.
+    # Like the .sh runner it is consumed only when no script argument came before it, so a script that
+    # takes '--' itself (tool a -- b) still gets it; a script that needs a leading '--' is called with two.
+    $PwshPySwitchesEnded = $false
 
     foreach ($argument in $args) {
         $text = [string]$argument
@@ -2534,6 +2549,12 @@ try {
             $PwshPyExpectUv = $false
             [void]$PwshPyRelaunchSwitches.Add('-PwshPyUv')
             [void]$PwshPyRelaunchSwitches.Add($text)
+            continue
+        }
+        if ($PwshPySwitchesEnded) { [void]$PwshPyRest.Add($text); continue }
+        if ($text -ceq '--') {
+            $PwshPySwitchesEnded = $true
+            if ($PwshPyRest.Count -gt 0) { [void]$PwshPyRest.Add($text) }
             continue
         }
         switch -Exact ($text) {
@@ -2596,7 +2617,8 @@ try {
         # what the elevation gave it, so one that did not end up elevated (sudo's runas_default naming
         # another account) cannot ask again and again in a file packed to elevate by default.
         if ($PwshPyWantElevate -and -not $PwshPyRelay -and -not $PwshPyRelaunched -and -not (Test-PwshPyElevated)) {
-            exit (Invoke-PwshPyElevated -ForwardArgs (@($PwshPyRelaunchSwitches.ToArray()) + $PwshPyForward))
+            # '--' before the script's words, so the relaunched runner reads none of them as its own switch.
+            exit (Invoke-PwshPyElevated -ForwardArgs (@($PwshPyRelaunchSwitches.ToArray()) + @('--') + $PwshPyForward))
         }
 
         # Asked after any relaunch: the trust rule applies to whatever runs elevated, UAC, SYSTEM

@@ -443,6 +443,7 @@ to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells 
 | `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                   |
 | `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                                            |
 | `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                        |
+| `--`                 | `--`                     | end of the artefact's switches: every word after it goes to your script (see below)                                                                                 |
 
 Details worth knowing:
 
@@ -457,6 +458,17 @@ Details worth knowing:
   outside pwshpy's reach: `pwsh -File tool.ps1 --path=C:\dir` is split by PowerShell's own
   `-Name:Value` parsing before the script sees it - use `--path C:\dir`, or call `.\tool.ps1` from a
   PowerShell prompt, where it arrives intact.
+- **`--` ends the artefact's switches.** Forwarding words you did not write yourself (another
+  user's command, a value read from a file, an updater rerunning a command), put `--` in front of
+  them: nothing after it is read as a switch, so a forwarded `-PwshPyUv` cannot pick the `uv` and a
+  forwarded `-PwshPyClean` or `-PwshPyRelay` cannot steer the run. A `--` that comes before every
+  script argument is the artefact's and is not passed on (`-- --` hands the script a leading `--`);
+  one after a script argument reaches the script, so `tool a -- b` works as before. The `.ps1` reads
+  its switches anywhere up to that `--` and in any case; the `.sh` reads them only up to the first
+  word that is not one of them, exact case. An elevated relaunch puts its own `--` before your words,
+  so the elevated child reads them the same way. PowerShell drops a bare `--` after `&` before the
+  script sees it (Windows PowerShell 5.1 and pwsh 7 alike), so from a prompt or a script quote it,
+  `& .\tool.ps1 '--' @words`; `pwsh -File tool.ps1 -- ...` passes it on as typed.
 - **Nothing the `.ps1` hands a program is globbed, on any OS.** pwsh on Linux and macOS expands
   wildcards and a leading `~` in every argument to a native program that is not a quoted literal
   in the source, a variable's value included, so the runner writes each call (`sudo` for

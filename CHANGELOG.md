@@ -6,6 +6,23 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Security
+
+- A packed `.ps1` read its own `-PwshPy*` switches anywhere on its command line and in any case, so a
+  caller forwarding words it did not write (another user's command, a value from a file) could have a
+  forwarded `-PwshPyUv` pick the uv that runs, or a forwarded `-PwshPyClean` or `-PwshPyRelay` steer
+  the run. The first `--` now ends the runner's switches on the `.ps1` as on the `.sh`: every word
+  after it goes to the script. The elevated relaunch (UAC and sudo) puts its own `--` in front of the
+  script's words, so the elevated child reads them the same way. Put `--` in front of forwarded words;
+  after `&` in PowerShell quote it (`& .\tool.ps1 '--' @words`), since PowerShell drops a bare `--`.
+
+### Changed
+
+- The `.ps1` no longer passes a `--` that comes before every script argument on to the script (the
+  `.sh` never did); call it with `-- --` to hand the script a leading `--`. A `--` after a script
+  argument still reaches the script (`tool a -- b`), and a runner switch after it is now the
+  script's too.
+
 ## [1.20.2] - 2026-12-18
 
 ### Fixed

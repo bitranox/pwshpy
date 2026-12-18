@@ -516,6 +516,89 @@ def test_arguments_arrive_exactly_as_typed(tmp_path: Path, arguments: Sequence[s
     assert f"argv:{list(arguments)!r}" in result.stdout
 
 
+def _foreign_switches(tmp_path: Path) -> list[list[str]]:
+    """Runner switches a caller may forward after ``--`` without writing them (case varied on purpose)."""
+    return [
+        ["-PwshPyUv", str(tmp_path / "no-such-dir" / "uv")],
+        ["-pwshpyhelp"],
+        ["-PWSHPYINFO"],
+        ["-PwshPyClean"],
+        ["-PwshPyRelay", str(tmp_path / "relay")],
+        ["-PwshPyRelayCwd", str(tmp_path)],
+        ["-PwshPyRelaunched"],
+    ]
+
+
+@pytest.mark.parametrize("which", range(7), ids=["uv-pin", "help", "info", "clean", "relay", "relay-cwd", "relaunched"])
+def test_a_runner_switch_after_the_double_dash_is_the_scripts_own(tmp_path: Path, which: int) -> None:
+    """[420]: after ``--`` nothing is a runner switch, in any case, so forwarded text cannot steer the runner.
+
+    A caller that forwards arguments it did not write (an elevated update rerunning a standard
+    user's command) writes ``--`` in front of them; before the fix the runner read its -PwshPy*
+    switches anywhere on the line, case ignored, so a forwarded ``-PwshPyUv`` picked the uv. The
+    ``--`` itself is consumed, as the .sh runner does, so the script gets exactly the forwarded words.
+    """
+    forwarded = _foreign_switches(tmp_path)[which]
+    manifest = pack_script(_project(tmp_path))
+    result = _run(Path(manifest.output_path), "--", *forwarded, env=_isolated_cache(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"argv:{forwarded!r}" in result.stdout, result.stdout + result.stderr
+
+
+def test_only_the_first_double_dash_ends_the_runner_switches(tmp_path: Path) -> None:
+    """The first ``--`` is the runner's and consumed; a second one reaches the script as typed."""
+    manifest = pack_script(_project(tmp_path))
+    result = _run(Path(manifest.output_path), "--", "--", "-v", env=_isolated_cache(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "argv:['--', '-v']" in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("arguments", "argv"),
+    [
+        pytest.param(["a", "--", "b"], ["a", "--", "b"], id="scripts-own-separator"),
+        pytest.param(["a", "--", "-PwshPyInfo"], ["a", "--", "-PwshPyInfo"], id="switch-after-the-scripts-separator"),
+    ],
+)
+def test_a_double_dash_after_a_script_argument_is_the_scripts_and_still_ends_the_switches(
+    tmp_path: Path, arguments: list[str], argv: list[str]
+) -> None:
+    """[420]: a ``--`` after a script argument reaches the script as before (``tool a -- b`` keeps working,
+    as on the .sh), and no runner switch is read after it either."""
+    manifest = pack_script(_project(tmp_path))
+    result = _run(Path(manifest.output_path), *arguments, env=_isolated_cache(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"argv:{argv!r}" in result.stdout, result.stdout + result.stderr
+
+
+def test_the_elevated_relaunch_keeps_the_double_dash_boundary(tmp_path: Path) -> None:
+    """[420]: the relaunch puts ``--`` in front of the script's words, so the elevated child reads none of
+    them as a switch of its own: a forwarded -PwshPyHelp reaches the script, also after the relaunch."""
+    manifest = pack_script(_project(tmp_path))
+    result = _run_whole_runner_elevated(
+        tmp_path, Path(manifest.output_path), "--", "-PwshPyHelp", "-pwshpyclean", env=_isolated_cache(tmp_path)
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "argv:['-PwshPyHelp', '-pwshpyclean']" in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param(["-PwshPyInfo", "--", "plain"], id="before-the-double-dash"),
+        pytest.param(["plain", "-pwshpyinfo"], id="after-a-script-argument"),
+    ],
+)
+def test_runner_switches_before_the_double_dash_still_apply(tmp_path: Path, arguments: list[str]) -> None:
+    """Control for [420]: a switch in front of ``--``, also after a script argument and in any case, is
+    still the runner's (existing callers keep working): -PwshPyInfo prints the manifest, runs nothing."""
+    manifest = pack_script(_project(tmp_path))
+    result = _run(Path(manifest.output_path), *arguments, env=_isolated_cache(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "greeting:" not in result.stdout, result.stdout
+    assert manifest.payload_sha256 in result.stdout, result.stdout
+
+
 def test_pep723_dependency_is_resolved_by_uv(tmp_path: Path) -> None:
     """The entry's inline metadata must reach uv, which means it must ride on the shim."""
     entry = tmp_path / "app.py"
@@ -1139,6 +1222,8 @@ def test_the_posix_relaunch_starts_root_pwsh_with_roots_own_home(tmp_path: Path)
             _NEVER_INSTALL_UV,
             "-PwshPyUv",
             str(uv),
+            # [420]: the end of the runner's switches, so the child reads none of the script's words as one.
+            "--",
         ]
     )
     assert logged == [probe, "-v", "-n -v", relaunch], logged

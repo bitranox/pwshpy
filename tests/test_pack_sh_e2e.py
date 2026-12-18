@@ -253,6 +253,33 @@ def test_arguments_arrive_exactly_as_typed(
     assert f"argv:{arguments!r}" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("arguments", "argv"),
+    [
+        pytest.param(
+            ["--", "--pwshpy-uv", "/no/such/uv"], ["--pwshpy-uv", "/no/such/uv"], id="uv-pin-after-the-double-dash"
+        ),
+        pytest.param(["--", "--pwshpy-help"], ["--pwshpy-help"], id="help-after-the-double-dash"),
+        pytest.param(["--", "--pwshpy-relaunched"], ["--pwshpy-relaunched"], id="relaunched-after-the-double-dash"),
+        pytest.param(["--", "--", "-v"], ["--", "-v"], id="only-the-first-double-dash-is-consumed"),
+        pytest.param(["a", "--", "b"], ["a", "--", "b"], id="scripts-own-separator"),
+        pytest.param(["a", "--pwshpy-info"], ["a", "--pwshpy-info"], id="switch-after-a-script-argument"),
+        pytest.param(["--PWSHPY-INFO"], ["--PWSHPY-INFO"], id="switch-names-are-case-sensitive"),
+    ],
+)
+def test_runner_switches_end_at_the_double_dash_or_the_first_script_argument(
+    tmp_path: Path, arguments: list[str], argv: list[str]
+) -> None:
+    """[420]: the .sh reads its switches only up to a leading ``--`` (consumed) or the first word that is
+    not one of them, exact case, so a caller can forward words it did not write after ``--`` and none of
+    them steers the runner. Same rule as the .ps1, which also reads its switches after a script argument
+    (but never after the first ``--``) and ignores case."""
+    runner = _pack_sh(_project(tmp_path), tmp_path / "app.sh")
+    result = _run(["sh"], runner, *arguments, env=_env(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"argv:{argv!r}" in result.stdout, result.stdout + result.stderr
+
+
 def test_pep723_dependency_is_resolved_by_uv(tmp_path: Path) -> None:
     entry = tmp_path / "app.py"
     entry.write_text(

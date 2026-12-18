@@ -2292,8 +2292,22 @@ function Hide-PwshPyRelaySpinner {
     $Spinner.Frame = -1
 }
 
+function Get-PwshPyRelaySink {
+    # Where the parent writes the text it relays ([440]). On a console, through PowerShell as ever. To
+    # a redirected stream (a pipe, a file), as UTF-8 bytes on the raw stream: the console's own writers
+    # encode with the console's output code page, so an 'ae' umlaut the script printed reached a caller
+    # reading the pipe as one OEM byte (0x84 in code page 850, measured with pwsh 7 and 5.1). A run that
+    # is not elevated hands the caller the script's own bytes, UTF-8 from Python 3.15 on (and in the
+    # relay child, PYTHONUTF8), so the relay writes those. Not by setting [Console]::OutputEncoding: that
+    # changes the console's code page, which stays changed in the caller's window after the run.
+    $sink = @{ Out = $null; Err = $null; Encoding = (New-Object Text.UTF8Encoding $false) }
+    if ([Console]::IsOutputRedirected) { $sink.Out = [Console]::OpenStandardOutput() }
+    if ([Console]::IsErrorRedirected) { $sink.Err = [Console]::OpenStandardError() }
+    return $sink
+}
+
 function Write-PwshPyRelayStep {
-    param([hashtable[]] $Readers, [hashtable] $Spinner, [bool] $Final)
+    param([hashtable[]] $Readers, [hashtable] $Spinner, [hashtable] $Sink, [bool] $Final)
 
     # Prints what the child added to each relay file since the last step, each where it went before
     # the relay was live: the script's stdout to stdout, the notices and its stderr to stderr. Notices
@@ -2303,7 +2317,16 @@ function Write-PwshPyRelayStep {
         $text = Read-PwshPyRelayText -Reader $reader -Final $Final
         if (-not $text) { continue }
         Hide-PwshPyRelaySpinner -Spinner $Spinner
-        if ($reader.ToError) { [Console]::Error.Write($text) } else { Write-Host $text -NoNewline }
+        if ($reader.ToError) { $raw = $Sink.Err } else { $raw = $Sink.Out }
+        if ($null -ne $raw) {
+            $bytes = $Sink.Encoding.GetBytes($text)
+            $raw.Write($bytes, 0, $bytes.Length)
+            $raw.Flush()
+        } elseif ($reader.ToError) {
+            [Console]::Error.Write($text)
+        } else {
+            Write-Host $text -NoNewline
+        }
         if (-not $reader.ToError -or $Spinner.ErrorOnConsole) {
             $last = $text[$text.Length - 1]
             $Spinner.AtLineStart = ($last -eq "`n")
@@ -2441,9 +2464,10 @@ function Invoke-PwshPyElevated {
         (Get-PwshPyRelayReader -Path "$relay.err" -ToError $true)
     )
     $spinner = Get-PwshPyRelaySpinner
+    $sink = Get-PwshPyRelaySink
     try {
-        while (-not $process.WaitForExit(100)) { Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Final $false }
-        Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Final $true
+        while (-not $process.WaitForExit(100)) { Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Sink $sink -Final $false }
+        Write-PwshPyRelayStep -Readers $readers -Spinner $spinner -Sink $sink -Final $true
     } finally {
         Hide-PwshPyRelaySpinner -Spinner $spinner
         # Stopped here (Ctrl+C) while the child still runs: it carries on in its own window, so say so.
@@ -2996,6 +3020,14 @@ try {
         # either way is left as it is.
         if ($null -eq [Environment]::GetEnvironmentVariable('PYTHONUNBUFFERED')) {
             Set-Item -LiteralPath 'Env:PYTHONUNBUFFERED' -Value '1'
+        }
+        # The parent reads the relay files as UTF-8 ([440]). A Python before 3.15 writes a file or pipe
+        # in the ANSI code page unless UTF-8 mode is on, so an 'ae' umlaut arrived as the replacement
+        # character (measured with 3.11); 3.15 has UTF-8 mode on by default. UTF-8 mode, not just
+        # PYTHONIOENCODING: a Python the script starts inherits the variable, and in UTF-8 mode the
+        # script also decodes that child's output as UTF-8. One the caller set is left as it is.
+        if ($null -eq [Environment]::GetEnvironmentVariable('PYTHONUTF8')) {
+            Set-Item -LiteralPath 'Env:PYTHONUTF8' -Value '1'
         }
         exit (Invoke-PwshPyRelayedProgram -FilePath $PwshPyUv -ArgumentList $PwshPyRunArgs -StdoutPath "$PwshPyRelay.out" -StderrPath "$PwshPyRelay.err")
     }

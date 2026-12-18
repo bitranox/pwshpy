@@ -2198,6 +2198,71 @@ def test_an_elevated_child_keeps_a_pythonunbuffered_the_caller_set(tmp_path: Pat
     assert "unbuffered=7" in result.stdout, result.stdout + result.stderr
 
 
+#: A script that writes one non-ASCII line on each stream as raw UTF-8 bytes, so what the parent
+#: receives does not depend on the interpreter's own encoding.
+_ENTRY_WRITING_UTF8_BYTES = """import sys
+
+sys.stdout.buffer.write("out-\\N{LATIN SMALL LETTER A WITH DIAERESIS}\\n".encode())
+sys.stderr.buffer.write("err-\\N{LATIN SMALL LETTER A WITH DIAERESIS}\\n".encode())
+"""
+
+
+@pytest.mark.os_windows
+@pytest.mark.skipif(sys.platform != "win32", reason="the console output code page is a Windows matter")
+def test_an_elevated_parent_with_redirected_streams_writes_the_relayed_text_as_utf8(tmp_path: Path) -> None:
+    """[440]: the parent wrote relayed text through the console's writers, which encode with the
+    console's output code page, so with its stdout and stderr redirected an 'ae' umlaut reached the
+    caller as one OEM byte (0x84 in code page 850, measured with pwsh 7 and 5.1). It now writes UTF-8,
+    what a run that is not elevated hands over (the script's own bytes), on both streams."""
+    entry = tmp_path / "utf8_bytes.py"
+    entry.write_text(_ENTRY_WRITING_UTF8_BYTES, encoding="utf-8")
+    manifest = pack_script(entry)
+    result = _run_whole_runner_elevated(tmp_path, Path(manifest.output_path), env=_isolated_cache(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "out-\N{LATIN SMALL LETTER A WITH DIAERESIS}" in result.stdout, ascii(result.stdout)
+    assert "err-\N{LATIN SMALL LETTER A WITH DIAERESIS}" in result.stderr, ascii(result.stderr)
+
+
+#: A script on a Python before 3.15 that prints a non-ASCII line with print() on each stream, and
+#: reports its UTF-8 mode and the PYTHONUTF8 it was given.
+_ENTRY_PRINTING_BEFORE_PYTHON_3_15 = """# /// script
+# requires-python = ">=3.10,<3.15"
+# ///
+import os
+import sys
+
+print("utf8mode=" + str(sys.flags.utf8_mode) + " given=" + str(os.environ.get("PYTHONUTF8")))
+print("out-\\N{LATIN SMALL LETTER A WITH DIAERESIS}")
+print("err-\\N{LATIN SMALL LETTER A WITH DIAERESIS}", file=sys.stderr)
+"""
+
+
+@pytest.mark.os_windows
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="the ANSI code page of a redirected Python stream is a Windows matter"
+)
+@pytest.mark.parametrize("given", [None, "0"], ids=["unset", "caller-set-0-control"])
+def test_an_elevated_child_puts_a_python_before_3_15_in_utf8_mode(tmp_path: Path, given: str | None) -> None:
+    """[440]: a Python before 3.15 writes a redirected stream in the ANSI code page unless UTF-8 mode is
+    on, and the parent reads the relay files as UTF-8, so an 'ae' umlaut arrived as the replacement
+    character (measured with 3.11). The relay child sets PYTHONUTF8=1 where the caller left it unset;
+    a value the caller set stays, so with PYTHONUTF8=0 the script runs without UTF-8 mode."""
+    entry = tmp_path / "before_315.py"
+    entry.write_text(_ENTRY_PRINTING_BEFORE_PYTHON_3_15, encoding="utf-8")
+    manifest = pack_script(entry)
+    env = _isolated_cache(tmp_path)
+    if given is not None:
+        env["PYTHONUTF8"] = given
+    result = _run_whole_runner_elevated(tmp_path, Path(manifest.output_path), env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    if given is not None:
+        assert f"utf8mode=0 given={given}" in result.stdout, ascii(result.stdout)
+        return
+    assert "utf8mode=1 given=1" in result.stdout, ascii(result.stdout)
+    assert "out-\N{LATIN SMALL LETTER A WITH DIAERESIS}" in result.stdout, ascii(result.stdout)
+    assert "err-\N{LATIN SMALL LETTER A WITH DIAERESIS}" in result.stderr, ascii(result.stderr)
+
+
 #: The relaunch's working-directory line, and what a test puts in its place to start the elevated child
 #: where Windows starts it instead: System32 (/ off Windows, where .NET reports no system directory).
 _CHILD_WORKING_DIRECTORY = "$startInfo.WorkingDirectory = $callerDirectory"

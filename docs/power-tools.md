@@ -510,7 +510,11 @@ Details worth knowing:
   stdout and stderr to the parent byte for byte, so UTF-8 text comes back unchanged under Windows
   PowerShell 5.1 and pwsh 7 alike, and sets `PYTHONUNBUFFERED=1` for the script unless you set that
   variable yourself: Python writes its output to a file in blocks, so without it a `print()` would
-  show only when the script ended.
+  show only when the script ended. It also sets `PYTHONUTF8=1` unless you set that variable: a Python
+  before 3.15 writes a redirected stream in the ANSI code page otherwise, and the parent reads the
+  relay as UTF-8. With its own stdout or stderr redirected (a pipe, a file), the parent writes the
+  relayed text there as UTF-8, as a run that is not elevated hands over the script's own bytes; on a
+  console it writes through the console as before. It never changes the console's code page.
 - **An elevated run only runs a uv no other account can modify.** Run with an administrator token,
   as SYSTEM (a scheduled task) or as root, the runner executes uv with those rights, so a `uv` that
   another account can replace would hand that account the machine. What decides is who can write the

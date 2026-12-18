@@ -24,6 +24,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `refusing uv's cache directory <dir>: <reason>` and exit code 127. The entries below it are not
   judged.
 
+### Fixed
+
+- An elevated Windows run relayed non-ASCII text mangled when the caller read its output from a pipe
+  or a file: the parent wrote it in the console's OEM code page (an umlaut arrived as the byte
+  0x84), and a script on a Python before 3.15 wrote it in the ANSI code page, which the parent read
+  as UTF-8 (an umlaut arrived as `?`). The parent now writes relayed text to a redirected stdout or
+  stderr as UTF-8, without changing the console's code page, and the elevated child sets
+  `PYTHONUTF8=1` for the script unless the caller set `PYTHONUTF8`.
+
 ### Changed
 
 - The `.ps1` no longer passes a `--` that comes before every script argument on to the script (the

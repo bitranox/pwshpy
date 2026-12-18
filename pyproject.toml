@@ -96,7 +96,7 @@ dev = [
   # under `pytest -n 4 --dist loadgroup -v`.
   "pytest>=9.1.1,<9.2",
   "pytest-cov>=7.1.0",
-  "pytest-xdist>=3.8.0",
+  "pytest-xdist>=3.9.0",
   "hypothesis>=6.168.5",
   "ruff>=0.17.7",
   "pyright[nodejs]>=1.1.414",

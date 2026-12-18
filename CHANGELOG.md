@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.20.2] - 2026-12-18
+
 ### Fixed
 
 - A runner packed with a minimum uv installed uv again on every start when the first uv on `PATH` was

@@ -1804,12 +1804,16 @@ def test_as_root_uv_caches_in_the_accounts_own_cache_never_the_callers(tmp_path:
     assert (f"pwshpy: uv caches in {account_cache}:" in result.stderr) is as_root, result.stderr
 
 
-@pytest.mark.parametrize("where", ["private-control", "uv-cache", "account-cache-home"])
+@pytest.mark.parametrize(
+    "where", ["private-control", "uv-cache", "account-cache-home", "bucket", "below-bucket-control"]
+)
 def test_as_root_a_uv_cache_another_account_can_modify_is_refused(tmp_path: Path, where: str) -> None:
     """[430]: as root the uv cache the run names (<account cache>/uv, [X22 C1]) is judged before uv runs,
-    the directory and every one above it, as a uv is: uv runs the wheels and script environments it keeps
-    there as root. World-writable, the run stops with 127 naming the directory and runs nothing; the
-    private control passes the check and names the cache it uses."""
+    the directory, every one above it and every entry directly in it (uv's buckets such as wheels-v5), as
+    a uv is: uv runs the wheels and script environments it keeps there as root. World-writable, the run
+    stops with 127 naming the directory and runs nothing. The private control passes the check and names
+    the cache it uses, and so does a directory open deeper than the buckets: the check does not reach it
+    (an account's cache holds hundreds of thousands of entries)."""
     runner, uv = _python_runner(tmp_path, as_root=True, judge_uv_cache=True)
     account = tmp_path / "default-cache"
     uv_cache = default_uv_cache_dir(tmp_path)
@@ -1821,11 +1825,22 @@ def test_as_root_a_uv_cache_another_account_can_modify_is_refused(tmp_path: Path
         opened = uv_cache
         if where == "uv-cache":
             _cache_root(uv_cache, mode=0o777)
+        elif where in ("bucket", "below-bucket-control"):
+            _cache_root(uv_cache, mode=0o755)
+            opened = uv_cache / "wheels-v5"
+            if where == "bucket":
+                _cache_root(opened, mode=0o777)
+            else:
+                _cache_root(opened, mode=0o755)
+                opened = opened / "pypi"
+                _cache_root(opened, mode=0o777)
     result = _run_in(
         ["sh"], runner, "--pwshpy-no-install-uv", env=_trust_env(tmp_path, uv.parent), cwd=_work_dir(tmp_path)
     )
     refusal = f"pwshpy pack: refusing uv's cache directory {uv_cache}: "
-    if where == "private-control":
+    if where.endswith("-control"):
+        # The deeper directory is still there and still open, and was simply not judged.
+        assert where == "private-control" or opened.is_dir(), opened
         assert refusal not in result.stderr, result.stderr
         assert f"pwshpy: uv caches in {uv_cache}:" in result.stderr, result.stdout + result.stderr
         return

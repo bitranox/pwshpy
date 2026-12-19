@@ -20,9 +20,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   account's own, without judging it, while it judged the pack cache, uv and uv's managed-Python
   directory. uv runs the wheels and script environments it keeps there with the elevated rights, so
   an account that could change that directory or one above it decided what ran. The directory and
-  every directory above it now pass the same check as the directory holding uv, or the run stops with
-  `refusing uv's cache directory <dir>: <reason>` and exit code 127. The entries below it are not
-  judged.
+  every directory above it now pass the same check as the directory holding uv, and so does every
+  entry directly in it (uv's buckets such as `wheels-v5`), or the run stops with
+  `refusing uv's cache directory <dir>: <reason>` and exit code 127. Nothing deeper is judged.
 
 ### Fixed
 
@@ -43,10 +43,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ### Changed
 
-- The `.ps1` no longer passes a `--` that comes before every script argument on to the script (the
-  `.sh` never did); call it with `-- --` to hand the script a leading `--`. A `--` after a script
-  argument still reaches the script (`tool a -- b`), and a runner switch after it is now the
-  script's too.
+- Breaking for the `.ps1`: its first `--` now ends the runner's own switches and is not passed on,
+  as the `.sh` always did, so a word after it that looks like a runner switch reaches the script. A
+  literal `--` meant for the script must now be written `-- --` (`tool.ps1 -- -- --flag` hands the
+  script `-- --flag`). A `--` after a script argument still reaches the script (`tool a -- b`). The
+  elevated relaunch puts a `--` in front of the arguments it forwards, so they keep this meaning.
 
 ## [1.20.2] - 2026-12-18
 

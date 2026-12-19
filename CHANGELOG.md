@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-19
+
 ### Security
 
 - A packed `.ps1` read its own `-PwshPy*` switches anywhere on its command line and in any case, so a

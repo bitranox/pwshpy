@@ -49,6 +49,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   script `-- --flag`). A `--` after a script argument still reaches the script (`tool a -- b`). The
   elevated relaunch puts a `--` in front of the arguments it forwards, so they keep this meaning.
 
+- The bundled skill (`skills/using-pwsh`) says what a packed runner does with the uv it finds (the
+  update at every start, `--min-uv`, the exit code 127 cases), spells out every runner switch, says
+  the first `--` ends them (quote every `--` from PowerShell) and that an elevated run also judges
+  uv's cache buckets.
+
 ## [1.20.2] - 2026-12-18
 
 ### Fixed

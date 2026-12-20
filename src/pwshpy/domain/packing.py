@@ -179,6 +179,14 @@ PATH_ENV_VAR = "PWSHPY_PACK_PATH"
 #: them in front of the caller's PATH, so the script sees what an unelevated run sees.
 UV_PATH_ENV_VAR = "PWSHPY_PACK_UV_PATH"
 
+#: The variable the ``.ps1`` runner sets, for the packed script, to the runner file's own path: absolute,
+#: as the caller named it (``.`` and ``..`` resolved, links kept). The script's ``sys.argv[0]`` is its copy
+#: in the pack cache, so a script that starts its runner again (elevated, or after an update) reads this.
+#: Set on every run, the elevated relaunch's child included, so a value inherited from the caller (a
+#: packed script that started another) never names the wrong file; removed when the runner has no file
+#: of its own (its text piped to ``Invoke-Expression``).
+RUNNER_ENV_VAR = "PWSHPY_PACK_RUNNER"
+
 #: The variable a root run (the ``.sh`` as root, the ``.ps1`` elevated on POSIX) sets to the names, one
 #: space between each, of the home variables it replaced for uv and git with the running account's own
 #: ([159]): HOME, the XDG directories, NETRC, uv's credentials directory and TMPDIR, TMP and TEMP (a
@@ -233,6 +241,7 @@ _PLACEHOLDERS = (
     "@@PWSHPY_CALLER_ENV@@",
     "@@PWSHPY_ELEVATE@@",
     "@@PWSHPY_MIN_UV@@",
+    "@@PWSHPY_RUNNER_ENV@@",
 )
 
 #: The entry name as plain text, for the runners' help comments. Optional (a template may or may not
@@ -956,7 +965,7 @@ def render_runner(template: str, content: RunnerContent) -> str:
         >>> render_runner("|".join(_PLACEHOLDERS), content).split("|")  # doctest: +NORMALIZE_WHITESPACE
         ['Ym9keQ==', 'ab12', "'t.py'", "'--with','rich'", 'ff *t.py', '__pwshpy_pack_main__.py',
          'PWSHPY_PACK_ARGV', 'PWSHPY_PACK_CWD', "'',''", "''", 'PWSHPY_PACK_PATH', 'PWSHPY_PACK_UV_PATH',
-         '$false', 'PWSHPY_PACK_CALLER', '$false', "''"]
+         '$false', 'PWSHPY_PACK_CALLER', '$false', "''", 'PWSHPY_PACK_RUNNER']
     """
     missing = [token for token in _PLACEHOLDERS if token not in template]
     if missing:
@@ -987,6 +996,7 @@ def render_runner(template: str, content: RunnerContent) -> str:
             "@@PWSHPY_CALLER_ENV@@": CALLER_ENV_VAR,
             "@@PWSHPY_ELEVATE@@": "$true" if content.elevate else "$false",
             "@@PWSHPY_MIN_UV@@": _powershell_literal(content.min_uv),
+            "@@PWSHPY_RUNNER_ENV@@": RUNNER_ENV_VAR,
         },
     )
 
@@ -1264,6 +1274,7 @@ __all__ = [
     "PATH_ENV_VAR",
     "FileDigest",
     "PackOptions",
+    "RUNNER_ENV_VAR",
     "RelativeRequirement",
     "RunnerContent",
     "SHIM_MODULE",

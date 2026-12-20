@@ -88,6 +88,11 @@
     elevated run unpacks and runs only from a cache directory that passes the same check as uv's
     managed-Python directory (itself, every directory above it and everything below it), or exits 127.
 
+    The packed script finds the path of this file in PWSHPY_PACK_RUNNER: absolute, as it was started
+    (the elevated child of -PwshPyElevate runs this same file and sets it again). The script's own
+    sys.argv[0] is its copy in the per-user cache, so a script that starts this file again, for
+    example elevated, names this path.
+
     Home: https://github.com/bitranox/pwshpy
 #>
 
@@ -128,6 +133,8 @@ $PwshPyUvPathEnv = '@@PWSHPY_UV_PATH_ENV@@'
 # An elevated POSIX run names here the home variables it replaced for uv and git with the account's own,
 # each caller value in <this>_<NAME>, so the shim gives the script the caller's back ([159]).
 $PwshPyCallerEnv = '@@PWSHPY_CALLER_ENV@@'
+# The variable the packed script finds this file's own path in (set by the run preparation).
+$PwshPyRunnerEnv = '@@PWSHPY_RUNNER_ENV@@'
 # Those names, the ones the shim gives back (CALLER_ENV_NAMES): the root run hands them over, and the
 # POSIX -PwshPyElevate relaunch stub records the values sudo passed of them ([220]; its own copy of the
 # list, held equal by a test).
@@ -2928,6 +2935,17 @@ try {
         }
         $env:PwshPyArgvPlaceholder = $null
         Set-Item -Path ('Env:' + $PwshPyArgvEnv) -Value ($PwshPyEncoded -join '|')
+        # The packed script's way back to this file: its sys.argv[0] is its copy in the pack cache. Set on
+        # every run (an elevated relaunch's child runs this same file and sets it itself), so a value that
+        # came with the caller's environment (a packed script started by another) never names the wrong
+        # file; removed when there is no file (the text piped to Invoke-Expression). As a filesystem path,
+        # never provider-qualified (Microsoft.PowerShell.Core\FileSystem::...), which no other program opens.
+        if ($PSCommandPath) {
+            $PwshPyRunnerPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PSCommandPath)
+            Set-Item -LiteralPath ('Env:' + $PwshPyRunnerEnv) -Value $PwshPyRunnerPath
+        } else {
+            Remove-Item -LiteralPath ('Env:' + $PwshPyRunnerEnv) -ErrorAction SilentlyContinue
+        }
         # Only a POSIX root run hands the caller's home variables over to the shim ([159]); in any other run
         # a hand-over marker came with the caller's environment, and the shim would act on it. The relaunch's
         # PRESET marker ([220]) goes too: only a root run reads it.

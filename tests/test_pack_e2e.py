@@ -88,7 +88,7 @@ from elevation_doubles import (
 from pwshpy.adapters.native import elevation
 from pwshpy.adapters.native.packer import pack_script, unpack_script
 from pwshpy.domain.errors import ElevationDirectoryError
-from pwshpy.domain.packing import CALLER_ENV_VAR, PackOptions
+from pwshpy.domain.packing import CALLER_ENV_VAR, RUNNER_ENV_VAR, PackOptions
 
 if sys.platform != "win32":
     import pwd
@@ -7368,3 +7368,152 @@ def test_an_elevated_run_leaves_a_missing_path_directory_off_uvs_path_silently(t
     assert f"pwshpy: leaving {missing} off uv's PATH" not in result.stderr, result.stderr
     assert f"pwshpy: leaving {planted} off uv's PATH: {_writable_by_others(planted)}" in result.stderr
     assert str(missing) not in _reported_path(result).split(os.pathsep)[:2], _reported_path(result)
+
+
+# --- the packed script learns its runner's own path (PWSHPY_PACK_RUNNER) ---------------------------
+
+#: A script that reports the runner path its runner handed it, or that it got none.
+_ENTRY_REPORTING_RUNNER = """import os
+
+print("runner:" + os.environ.get("PWSHPY_PACK_RUNNER", "<unset>"))
+"""
+#: What a test puts in the caller's environment: a value the packed script must never see.
+_INHERITED_RUNNER = "inherited-from-the-caller.ps1"
+
+
+def _reported_runner(result: subprocess.CompletedProcess[str]) -> str | None:
+    """The runner path the packed script reported, ``<unset>`` when it got none, None when it never ran."""
+    for line in result.stdout.splitlines():
+        if line.startswith("runner:"):
+            return line[len("runner:") :]
+    return None
+
+
+def _runner_reporting_entry(tmp_path: Path) -> Path:
+    entry = tmp_path / "where.py"
+    entry.write_text(_ENTRY_REPORTING_RUNNER)
+    return entry
+
+
+def _run_by_name(runner: Path, name: str, *, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run ``runner`` as ``-File <name>`` from ``cwd``, ``name`` relative or absolute.
+
+    ``runner`` is already the file this host's test of an unelevated run executes (see
+    :func:`_as_this_invoker`): that helper reads the file by its path, which a relative name in
+    another working directory does not give it.
+    """
+    assert _PWSH is not None
+    child_env = {**os.environ, **env, "PYTHONIOENCODING": "utf-8", "UV_PYTHON_DOWNLOADS": "never"}
+    child_env.setdefault("UV_CACHE_DIR", str(session_uv_cache()))
+    child_env["PATH"] = os.pathsep.join([str(_UvLocation.directory), child_env.get("PATH", "")])
+    return subprocess.run(  # noqa: S603 - fixed argv built from a resolved interpreter path
+        [_PWSH, "-NoProfile", "-NonInteractive", "-File", name, _NEVER_INSTALL_UV],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+        env=child_env,
+        cwd=cwd,
+    )
+
+
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_the_packed_script_gets_the_absolute_path_of_its_runner(tmp_path: Path, relative: bool) -> None:
+    """The script's sys.argv[0] is its copy in the pack cache; PWSHPY_PACK_RUNNER names the .ps1 the
+    caller started, absolute even when the caller named it relative to its directory, and never the
+    value the caller's environment held."""
+    folder = tmp_path / "runner dir"
+    folder.mkdir()
+    packed = pack_script(_runner_reporting_entry(tmp_path), folder / "where.ps1")
+    runner = _as_this_invoker(Path(packed.output_path), [])
+    name = runner.name if relative else str(runner)
+    env = {**_isolated_cache(tmp_path), RUNNER_ENV_VAR: _INHERITED_RUNNER}
+    result = _run_by_name(runner, name, cwd=folder, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    reported = _reported_runner(result)
+    assert reported is not None, result.stdout + result.stderr
+    assert Path(reported).is_absolute(), reported
+    assert _same(Path(reported), runner), (reported, str(runner))
+
+
+@pytest.mark.parametrize(
+    "elevated",
+    [
+        pytest.param("$false", id="child-not-elevated"),
+        pytest.param(
+            "[bool]$PwshPyRelay",
+            id="child-elevated",
+            marks=[
+                pytest.mark.local_only,
+                pytest.mark.os_windows,
+                pytest.mark.skipif(sys.platform != "win32", reason="the elevated Windows run needs Windows ACLs"),
+            ],
+        ),
+    ],
+)
+def test_the_elevated_child_hands_the_script_the_file_the_caller_started(tmp_path: Path, elevated: str) -> None:
+    """The -PwshPyElevate relaunch starts its child on this same file; the child sets PWSHPY_PACK_RUNNER
+    itself, so the script sees the .ps1 the caller started, never a copy and never a value inherited
+    from the caller's environment. The child-elevated arm goes through the elevated run's own preparation."""
+    manifest = pack_script(_runner_reporting_entry(tmp_path))
+    stand_in = _whole_runner_stand_in(Path(manifest.output_path), tmp_path / "relaunched.ps1", elevated=elevated)
+    result = _run_with_path(
+        tmp_path,
+        stand_in,
+        "-PwshPyElevate",
+        path_first=[_UvLocation.directory],
+        env={RUNNER_ENV_VAR: _INHERITED_RUNNER},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    reported = _reported_runner(result)
+    assert reported is not None, result.stdout + result.stderr
+    assert _same(Path(reported), stand_in), (reported, str(stand_in))
+
+
+@pytest.mark.local_only
+@pytest.mark.parametrize("elevated", ["$true", "$false"], ids=["elevated", "not-elevated"])
+def test_an_elevated_run_hands_the_script_its_runner_too(tmp_path: Path, elevated: str) -> None:
+    """The elevated run prepares uv's environment on its own branch (a PATH of trusted directories, the
+    caller's directory handed to the shim); PWSHPY_PACK_RUNNER is set on both branches."""
+    managed = _needs_managed_python()
+    runner, head = _python_runner(tmp_path, elevated=elevated, source=_ENTRY_REPORTING_RUNNER)
+    env = {**interpreter_probe_env(tmp_path, managed=managed), RUNNER_ENV_VAR: _INHERITED_RUNNER}
+    result = _run_with_path(tmp_path, runner, path_first=head, env=env, cwd=_clean_cwd(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    reported = _reported_runner(result)
+    assert reported is not None, result.stdout + result.stderr
+    assert _same(Path(reported), runner), (reported, str(runner))
+
+
+def test_a_runner_with_no_file_hands_the_script_no_runner_path(tmp_path: Path) -> None:
+    """Run from its text (a script block, as the text piped to Invoke-Expression) the runner has no file of
+    its own: the script gets no PWSHPY_PACK_RUNNER, not even the caller's."""
+    runner = _as_this_invoker(Path(pack_script(_runner_reporting_entry(tmp_path)).output_path), [])
+    text_call = f"& ([ScriptBlock]::Create((Get-Content -Raw -LiteralPath {ps_literal(runner)}))) {_NEVER_INSTALL_UV}"
+    result = _run(
+        runner,
+        env={**_isolated_cache(tmp_path), RUNNER_ENV_VAR: _INHERITED_RUNNER},
+        command=lambda _: f"{text_call}; exit $LASTEXITCODE",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _reported_runner(result) == "<unset>", result.stdout + result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@pytest.mark.skipif(sys.platform != "win32", reason="a UNC location exists only on Windows")
+def test_a_runner_started_from_a_unc_location_hands_over_a_plain_unc_path(tmp_path: Path) -> None:
+    """Started by its name from a location on a share (this host's administrative share), the runner hands
+    the script the share path itself: a provider-qualified one (Microsoft.PowerShell.Core\\FileSystem::)
+    would open in no other program."""
+    runner = _as_this_invoker(Path(pack_script(_runner_reporting_entry(tmp_path)).output_path), [])
+    share = _admin_share(runner.parent)
+    location = f"Set-Location -LiteralPath {ps_literal(share)}"
+    result = _run(
+        runner,
+        env=_isolated_cache(tmp_path),
+        command=lambda _: f"{location}; & .\\{runner.name} {_NEVER_INSTALL_UV}; exit $LASTEXITCODE",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _reported_runner(result) == share + "\\" + runner.name, result.stdout + result.stderr

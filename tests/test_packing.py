@@ -14,6 +14,7 @@ from pwshpy.domain.enums import ImportKind
 from pwshpy.domain.errors import PackError
 from pwshpy.domain.packing import (
     ARGV_ENCODING_TAG,
+    RUNNER_ENV_VAR,
     SHIM_MODULE,
     FileDigest,
     RelativeRequirement,
@@ -38,7 +39,7 @@ _FULL_TEMPLATE = (
     "@@PWSHPY_UV_ARGS@@|@@PWSHPY_FILE_HASHES@@|@@PWSHPY_SHIM@@|@@PWSHPY_ARGV_ENV@@|"
     "@@PWSHPY_CWD_ENV@@|@@PWSHPY_UV_ARGS_RELATIVE@@|@@PWSHPY_PYTHON_REQUEST@@|"
     "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@|@@PWSHPY_ELEVATE@@|"
-    "@@PWSHPY_MIN_UV@@"
+    "@@PWSHPY_MIN_UV@@|@@PWSHPY_RUNNER_ENV@@"
 )
 
 _SH_TEMPLATE = (
@@ -200,6 +201,7 @@ def test_render_runner_substitutes_every_placeholder() -> None:
         "PWSHPY_PACK_CALLER",
         "$false",
         "'0.13.15'",
+        "PWSHPY_PACK_RUNNER",
     ]
 
 
@@ -214,6 +216,7 @@ def test_render_runner_substitutes_every_placeholder() -> None:
         "@@PWSHPY_CALLER_ENV@@",
         "@@PWSHPY_ELEVATE@@",
         "@@PWSHPY_MIN_UV@@",
+        "@@PWSHPY_RUNNER_ENV@@",
     ],
 )
 def test_render_runner_rejects_a_template_missing_a_placeholder(placeholder: str) -> None:
@@ -225,6 +228,14 @@ def test_render_runner_rejects_a_template_missing_a_placeholder(placeholder: str
             _FULL_TEMPLATE.replace(placeholder, ""),
             RunnerContent(payload_b64="x", payload_sha256="y", entry="e"),
         )
+
+
+@pytest.mark.os_agnostic
+def test_the_runner_path_variable_is_one_the_runner_owns() -> None:
+    """The variable a packed script reads its runner's path from sits with the runner's own hand-overs
+    (``PWSHPY_PACK_``), outside the ``PWSHPY___`` prefix the configuration reads, so no setting can be
+    spelled by it."""
+    assert RUNNER_ENV_VAR == "PWSHPY_PACK_RUNNER"
 
 
 @pytest.mark.os_agnostic

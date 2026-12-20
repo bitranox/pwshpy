@@ -124,12 +124,17 @@ _HUGE_CAP = 1 << 30  # 1 GiB: a cap far above the body, as a caller wanting "pra
 def test_a_large_cap_costs_memory_for_the_body_not_for_the_cap(
     base_url: str, path: str, *, skip_http_error_check: bool
 ) -> None:
-    """A 10-byte body under a 1 GiB cap allocates a few KiB, never the cap, whatever ends the body."""
+    """A 10-byte body under a 1 GiB cap allocates a few KiB, never the cap, whatever ends the body.
+
+    One call to the same URL runs first, outside the window: the first call in a process allocates
+    once for imports and caches of its own (measured 4.44 MB on a Windows cell), which says nothing
+    about the cap and would count against the bound.
+    """
+    url = f"{base_url}/{path}"
+    invoke_web_request(url, max_bytes=_HUGE_CAP, skip_http_error_check=skip_http_error_check)
     tracemalloc.start()
     try:
-        result = invoke_web_request(
-            f"{base_url}/{path}", max_bytes=_HUGE_CAP, skip_http_error_check=skip_http_error_check
-        )
+        result = invoke_web_request(url, max_bytes=_HUGE_CAP, skip_http_error_check=skip_http_error_check)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()

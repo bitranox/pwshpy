@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-20
+
 ### Added
 
 - A packed script finds the path of the runner that started it in `PWSHPY_PACK_RUNNER`, on the `.ps1`

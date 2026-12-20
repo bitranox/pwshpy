@@ -3751,6 +3751,64 @@ def test_the_packed_script_gets_the_absolute_path_of_its_runner(
 
 
 @pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_a_runner_started_through_a_linked_folder_reports_the_link(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """Named through a symlinked folder, the runner hands over the path as the caller named it, the link
+    kept (the exact string, not merely the same file)."""
+    folder = tmp_path / "real"
+    folder.mkdir()
+    entry = tmp_path / "where.py"
+    entry.write_text(_ENTRY_REPORTING_RUNNER)
+    runner = _pack_sh(entry, folder / "where.sh")
+    (tmp_path / "link").symlink_to(folder, target_is_directory=True)
+    result = _run_as_named(shell, f"link/{runner.name}", env=_env(tmp_path), cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _reported_runner(result) == f"{tmp_path}/link/{runner.name}", result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_a_dot_dot_after_a_linked_folder_reports_the_file_the_shell_runs(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """``A/link/../where.sh`` with ``A/link`` -> ``B/C``: the shell opens ``B/where.sh`` (the kernel walks
+    the link before the ``..``), so that is the path handed over, never ``A/where.sh``, the different
+    file a lexical ``..`` names."""
+    side_a = tmp_path / "A"
+    side_b = tmp_path / "B"
+    (side_b / "C").mkdir(parents=True)
+    side_a.mkdir()
+    entry = tmp_path / "where.py"
+    entry.write_text(_ENTRY_REPORTING_RUNNER)
+    runner = _pack_sh(entry, side_b / "where.sh")
+    (side_a / runner.name).write_text("echo 'runner:the decoy beside the link ran'\n")
+    (side_a / "link").symlink_to(side_b / "C", target_is_directory=True)
+    result = _run_as_named(shell, f"A/link/../{runner.name}", env=_env(tmp_path), cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = f"{os.path.realpath(side_b)}/{runner.name}"
+    assert _reported_runner(result) == expected, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_a_folder_named_dash_is_a_folder_not_the_previous_directory(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """``sh -- -/where.sh``: the folder part is exactly ``-``, which ``cd`` alone reads as OLDPWD; the path
+    handed over names the folder called ``-``, whatever OLDPWD holds."""
+    folder = tmp_path / "-"
+    folder.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    entry = tmp_path / "where.py"
+    entry.write_text(_ENTRY_REPORTING_RUNNER)
+    runner = _pack_sh(entry, folder / "where.sh")
+    env = {**_env(tmp_path), "OLDPWD": str(elsewhere)}
+    result = _run_as_named([*shell, "--"], f"-/{runner.name}", env=env, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _reported_runner(result) == str(runner), result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
 def test_a_runner_read_from_stdin_hands_the_script_no_runner_path(
     tmp_path: Path, shell_id: str, shell: list[str]
 ) -> None:

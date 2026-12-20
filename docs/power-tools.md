@@ -472,13 +472,16 @@ Details worth knowing:
 - **The script finds its own runner in `PWSHPY_PACK_RUNNER`.** Its `sys.argv[0]` (and `__file__`)
   is its copy in the per-user cache, so a script that starts its runner again (elevated, after an
   update, in a scheduled task) reads the runner's path from this variable: absolute, as the runner
-  was started (`.` and `..` resolved, a link not followed), on both runners, elevated or not. The
-  elevated relaunch runs the same file and sets it again, so the script sees the file the caller
-  started, never a copy, and a value that came with the caller's environment (one packed script
-  started by another) is replaced. A runner with no file of its own (the `.ps1` text piped to
-  `Invoke-Expression`, the `.sh` read from stdin) removes it. The `.ps1` hands over a plain
-  filesystem path, a UNC path when started from a share; a mapped drive letter stays a drive letter.
-  The variable is inherited by every program the script starts.
+  was started (`.` and `..` resolved, a linked folder kept), on both runners, elevated or not. On
+  the `.sh` a `..` that follows a linked folder (`A/link/../tool.sh`) takes that folder's physical
+  path, because the shell opens the file the link leads to, so the path always names the file that
+  runs. The elevated relaunch runs the same file and sets it again, so the script sees the file the
+  caller started, never a copy, and a value that came with the caller's environment (one packed
+  script started by another) is replaced. A runner that cannot name its file removes it: the `.ps1`
+  text piped to `Invoke-Expression`, the `.sh` read from stdin or started by a bare name the shell
+  found on PATH (`bash tool.sh` with `tool.sh` only on PATH), where `$0` names no file. The `.ps1`
+  hands over a plain filesystem path, a UNC path when started from a share; a mapped drive letter
+  stays a drive letter. The variable is inherited by every program the script starts.
 - **Nothing the `.ps1` hands a program is globbed, on any OS.** pwsh on Linux and macOS expands
   wildcards and a leading `~` in every argument to a native program that is not a quoted literal
   in the source, a variable's value included, so the runner writes each call (`sudo` for

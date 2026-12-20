@@ -180,11 +180,13 @@ PATH_ENV_VAR = "PWSHPY_PACK_PATH"
 UV_PATH_ENV_VAR = "PWSHPY_PACK_UV_PATH"
 
 #: The variable both runners set, for the packed script, to the runner file's own path: absolute, as the
-#: caller named it (``.`` and ``..`` resolved, links kept). The script's ``sys.argv[0]`` is its copy in
-#: the pack cache, so a script that starts its runner again (elevated, or after an update) reads this.
-#: Set on every run, the elevated relaunch's child included, so a value inherited from the caller (a
-#: packed script that started another) never names the wrong file; removed when the runner has no file
-#: of its own (the ``.ps1`` text piped to ``Invoke-Expression``, the ``.sh`` read from stdin).
+#: caller named it (``.`` and ``..`` resolved, a linked folder kept; on the ``.sh`` a ``..`` after a
+#: linked folder takes that folder's physical path, so the path names the file the shell runs). The
+#: script's ``sys.argv[0]`` is its copy in the pack cache, so a script that starts its runner again
+#: (elevated, or after an update) reads this. Set on every run, the elevated relaunch's child included,
+#: so a value inherited from the caller (a packed script that started another) never names the wrong
+#: file; removed when the runner cannot name its file (the ``.ps1`` text piped to ``Invoke-Expression``;
+#: the ``.sh`` read from stdin or started by a bare name the shell found on PATH, ``$0`` naming no file).
 RUNNER_ENV_VAR = "PWSHPY_PACK_RUNNER"
 
 #: The variable a root run (the ``.sh`` as root, the ``.ps1`` elevated on POSIX) sets to the names, one

@@ -71,7 +71,7 @@ from elevation_doubles import (
 
 from pwshpy.adapters.native.packer import pack_script, unpack_script
 from pwshpy.domain.enums import RunnerFormat
-from pwshpy.domain.packing import CALLER_ENV_VAR, SHIM_MODULE, PackOptions
+from pwshpy.domain.packing import CALLER_ENV_VAR, RUNNER_ENV_VAR, SHIM_MODULE, PackOptions
 
 if sys.platform != "win32":
     import pwd
@@ -531,15 +531,16 @@ def _elevate_setup(
     per_parent: bool = False,
     nopasswd: str | None = None,
     elevate: bool = False,
+    source: str = _ELEVATE_ENTRY,
 ) -> tuple[Path, Path, dict[str, str]]:
     """A packed marker-writing script, a sudo double on PATH, and the marker the script writes.
 
     The double logs every call to ``sudo-calls.txt`` in ``tmp_path``; ``cached``, ``per_parent`` and
     ``nopasswd`` as for :func:`elevation_doubles.write_fake_sudo`; ``elevate`` packs the script with
-    ``pwshpy pack --elevate``.
+    ``pwshpy pack --elevate``; ``source`` replaces the packed script.
     """
     entry = tmp_path / "who.py"
-    entry.write_text(_ELEVATE_ENTRY)
+    entry.write_text(source)
     runner = _pack_sh(entry, tmp_path / "who.sh", elevate=elevate)
     # Executable, so each test isolates its own defect; the non-executable case clears the bit.
     runner.chmod(0o755)
@@ -3689,3 +3690,111 @@ def test_as_root_a_missing_path_directory_is_left_off_uvs_path_silently(
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"pwshpy: leaving {missing} off uv's PATH" not in result.stderr, result.stderr
     assert f"pwshpy: leaving {planted} off uv's PATH: " in result.stderr, result.stderr
+
+
+# --- the packed script learns its runner's own path (PWSHPY_PACK_RUNNER) ---------------------------
+
+#: A script that reports the runner path its runner handed it, or that it got none.
+_ENTRY_REPORTING_RUNNER = """import os
+
+print("runner:" + os.environ.get("PWSHPY_PACK_RUNNER", "<unset>"))
+"""
+#: What a test puts in the caller's environment: a value the packed script must never see.
+_INHERITED_RUNNER = "inherited-from-the-caller.sh"
+
+
+def _reported_runner(result: subprocess.CompletedProcess[str]) -> str | None:
+    """The runner path the packed script reported, ``<unset>`` when it got none, None when it never ran."""
+    for line in result.stdout.splitlines():
+        if line.startswith("runner:"):
+            return line[len("runner:") :]
+    return None
+
+
+def _run_as_named(
+    shell: list[str], name: str, *args: str, env: dict[str, str], cwd: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run the runner the caller names ``name`` (relative to ``cwd`` or absolute) under ``shell``."""
+    return subprocess.run(  # noqa: S603 - fixed argv from resolved shell + our own artefact
+        [*shell, name, *args],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+        env=env,
+        cwd=cwd,
+    )
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+@pytest.mark.parametrize("form", ["absolute", "bare-name", "relative-with-dot-dot"])
+def test_the_packed_script_gets_the_absolute_path_of_its_runner(
+    tmp_path: Path, shell_id: str, shell: list[str], form: str
+) -> None:
+    """The script's sys.argv[0] is its copy in the pack cache; PWSHPY_PACK_RUNNER names the .sh the caller
+    started, absolute however the caller named it, and never the value the caller's environment held."""
+    folder = tmp_path / "runner dir"
+    folder.mkdir()
+    entry = tmp_path / "where.py"
+    entry.write_text(_ENTRY_REPORTING_RUNNER)
+    runner = _pack_sh(entry, folder / "where.sh")
+    name, cwd = {
+        "absolute": (str(runner), tmp_path),
+        "bare-name": (runner.name, folder),
+        "relative-with-dot-dot": (f"../{folder.name}/{runner.name}", folder),
+    }[form]
+    env = {**_env(tmp_path), RUNNER_ENV_VAR: _INHERITED_RUNNER}
+    result = _run_as_named(shell, name, env=env, cwd=cwd)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _reported_runner(result) == str(runner), result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_a_runner_read_from_stdin_hands_the_script_no_runner_path(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """Read from stdin, the runner has no file of its own: the script gets no PWSHPY_PACK_RUNNER, not even
+    the caller's."""
+    entry = tmp_path / "where.py"
+    entry.write_text(_ENTRY_REPORTING_RUNNER)
+    runner = _pack_sh(entry, tmp_path / "where.sh")
+    with runner.open("rb") as text:
+        result = subprocess.run(  # noqa: S603 - fixed argv from resolved shell + our own artefact
+            [*shell],
+            stdin=text,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+            env={**_env(tmp_path), RUNNER_ENV_VAR: _INHERITED_RUNNER},
+            cwd=_work_dir(tmp_path),
+        )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _reported_runner(result) == "<unset>", result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("as_root", [True, False], ids=["root", "not-root"])
+def test_a_root_run_hands_the_script_its_runner_too(tmp_path: Path, as_root: bool) -> None:
+    """A root run prepares uv's environment on its own branch (the shim, fixed helper PATH, the account's
+    own home); PWSHPY_PACK_RUNNER is set on both branches, from a name relative to the caller's directory."""
+    _needs_managed_python()
+    runner, uv = _python_runner(tmp_path, as_root=as_root, source=_ENTRY_REPORTING_RUNNER)
+    env = {**_trust_env(tmp_path, uv.parent), RUNNER_ENV_VAR: _INHERITED_RUNNER}
+    result = _run_as_named(["sh"], runner.name, "--pwshpy-no-install-uv", env=env, cwd=runner.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _reported_runner(result) == str(runner), result.stdout + result.stderr
+
+
+@_needs_non_root
+def test_the_elevated_relaunch_hands_the_script_the_file_the_caller_started(tmp_path: Path) -> None:
+    """The --pwshpy-elevate relaunch runs this same file (sudo keeps the working directory a relative name
+    is relative to) and sets PWSHPY_PACK_RUNNER itself, so the script sees the .sh the caller started and
+    never the value the caller's environment held (the sudo double passes the whole environment on)."""
+    runner, _marker, environment = _elevate_setup(tmp_path, grant=True, source=_ENTRY_REPORTING_RUNNER)
+    environment[RUNNER_ENV_VAR] = _INHERITED_RUNNER
+    result = _run_as_named(["sh"], runner.name, "--pwshpy-elevate", env=environment, cwd=runner.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(_relaunches(tmp_path / "sudo-calls.txt", Path(runner.name))) == 1
+    assert _reported_runner(result) == str(runner), result.stdout + result.stderr

@@ -46,7 +46,7 @@ _SH_TEMPLATE = (
     "@@PWSHPY_PAYLOAD_B64@@|@@PWSHPY_PAYLOAD_SHA256@@|@@PWSHPY_ENTRY@@|@@PWSHPY_UV_ARGS@@|@@PWSHPY_FILE_HASHES@@|"
     "@@PWSHPY_SHIM@@|@@PWSHPY_ARGV_ENV@@|@@PWSHPY_CWD_ENV@@|@@PWSHPY_UV_ARGS_ANCHORED@@|@@PWSHPY_PYTHON_REQUEST@@|"
     "@@PWSHPY_PATH_ENV@@|@@PWSHPY_UV_PATH_ENV@@|@@PWSHPY_GIT_SOURCE@@|@@PWSHPY_CALLER_ENV@@|@@PWSHPY_ELEVATE@@|"
-    "@@PWSHPY_MIN_UV@@"
+    "@@PWSHPY_MIN_UV@@|@@PWSHPY_RUNNER_ENV@@"
 )
 
 
@@ -280,7 +280,9 @@ def test_render_posix_runner_substitutes_its_placeholders() -> None:
         caller,
         elevate,
         min_uv,
+        runner_env,
     ) = rendered.split("|")
+    assert runner_env == "PWSHPY_PACK_RUNNER"
     assert caller == "PWSHPY_PACK_CALLER"
     assert elevate == "0"
     assert min_uv == "''"
@@ -310,6 +312,7 @@ def test_render_posix_runner_substitutes_its_placeholders() -> None:
         "@@PWSHPY_GIT_SOURCE@@",
         "@@PWSHPY_CALLER_ENV@@",
         "@@PWSHPY_ELEVATE@@",
+        "@@PWSHPY_RUNNER_ENV@@",
     ],
 )
 def test_render_posix_runner_rejects_a_template_missing_a_placeholder(placeholder: str) -> None:

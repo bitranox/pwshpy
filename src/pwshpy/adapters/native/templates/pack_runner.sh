@@ -66,6 +66,11 @@
 # Set PWSHPY_PACK_CACHE to choose where the payload unpacks (default: a per-user cache dir).
 # As root it unpacks and runs only from a cache directory that passes the same check as uv's
 # managed-Python directory (itself, every directory above it and everything below it), or exits 127.
+#
+# The packed script finds the path of this file in PWSHPY_PACK_RUNNER: absolute, as it was started
+# (the --pwshpy-elevate relaunch runs this same file and sets it again); unset when this file was
+# read from stdin. The script's own sys.argv[0] is its copy in the per-user cache, so a script that
+# starts this file again, for example elevated, names this path.
 
 set -eu
 
@@ -1153,6 +1158,24 @@ pwshpy_resolve_managed_python() {
     fi
 }
 
+# This file's own path for the packed script (@@PWSHPY_RUNNER_ENV@@): absolute, as the caller named it
+# ($0, relative to the caller's directory, links kept), or empty when $0 names no file (the text was
+# read from stdin). Shell builtins only, so a root run calls nothing from the caller's PATH.
+pwshpy_runner_path() {
+    PWSHPY_RUNNER_PATH=
+    [ -f "$0" ] || return 0
+    case $0 in
+        */*) _rn_dir=${0%/*} ;;
+        *) _rn_dir=. ;;
+    esac
+    # A trailing x keeps a directory name ending in a newline; CDPATH unset keeps cd from searching.
+    _rn_dir=$(CDPATH='' cd -- "${_rn_dir:-/}" && pwd && printf x) \
+        || pwshpy_die "cannot determine the directory of $0" 70
+    _rn_dir=${_rn_dir%x}
+    _rn_dir=${_rn_dir%?}
+    PWSHPY_RUNNER_PATH=${_rn_dir%/}/${0##*/}
+}
+
 # Sets PWSHPY_CALLER_CWD to the physical working directory, a trailing newline in its name included
 # (command substitution would strip it, so a sentinel character follows and is removed again).
 pwshpy_caller_cwd() {
@@ -1516,6 +1539,9 @@ fi
 # script unchanged - no argv encoding. Not root, uv runs the entry itself and reads its PEP 723 block
 # directly. Prepend the script, then the fixed uv args (a single-quoted list, eval-expanded), then exec.
 
+# Asked while the shell is still in the caller's directory, which a relative $0 is relative to.
+pwshpy_runner_path
+
 if [ "$PWSHPY_AS_ROOT" = "1" ]; then
     # uv picks the interpreter, and runs every one it considers to ask its version, so a python
     # planted in a PATH directory another account can write would run as root. As root the runner
@@ -1660,5 +1686,12 @@ if [ "$PWSHPY_AS_ROOT" = "1" ]; then
 else
     set -- "$PWSHPY_CACHE/$PWSHPY_ENTRY" "$@"
     eval "set -- $PWSHPY_UV_ARGS_RAW \"\$@\""
+fi
+# Set on every run, after both branches: a value that came with the caller's environment (a packed
+# script started by another) must never name the wrong file.
+if [ -n "$PWSHPY_RUNNER_PATH" ]; then
+    export "@@PWSHPY_RUNNER_ENV@@=$PWSHPY_RUNNER_PATH"
+else
+    unset @@PWSHPY_RUNNER_ENV@@
 fi
 exec "$PWSHPY_UV" run --no-project "$@"

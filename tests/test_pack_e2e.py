@@ -5905,7 +5905,12 @@ def _reported_git_global(result: subprocess.CompletedProcess[str]) -> str | None
 
 def _global_git_listing(profile: Path, git_global: Path | None) -> subprocess.CompletedProcess[str]:
     """``git config --global --list`` with ``profile`` as HOME and USERPROFILE, and GIT_CONFIG_GLOBAL
-    set to ``git_global`` (unset when None)."""
+    set to ``git_global`` (unset when None).
+
+    Run from ``profile``, outside any repository: git still discovers the repository of its working
+    directory, and in a worktree another OS created (a Linux-made worktree on a share, whose .git file
+    names a Linux path) Windows git exits 128 before it lists anything.
+    """
     git = shutil.which("git")
     assert git is not None
     environment = {**os.environ, "HOME": str(profile), "USERPROFILE": str(profile)}
@@ -5919,6 +5924,7 @@ def _global_git_listing(profile: Path, git_global: Path | None) -> subprocess.Co
         encoding="utf-8",
         errors="replace",
         env=environment,
+        cwd=profile,
         timeout=60,
         check=False,
     )

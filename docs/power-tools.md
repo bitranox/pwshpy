@@ -469,6 +469,16 @@ Details worth knowing:
   so the elevated child reads them the same way. PowerShell drops a bare `--` after `&` before the
   script sees it (Windows PowerShell 5.1 and pwsh 7 alike), so from a prompt or a script quote it,
   `& .\tool.ps1 '--' @words`; `pwsh -File tool.ps1 -- ...` passes it on as typed.
+- **The script finds its own runner in `PWSHPY_PACK_RUNNER`.** Its `sys.argv[0]` (and `__file__`)
+  is its copy in the per-user cache, so a script that starts its runner again (elevated, after an
+  update, in a scheduled task) reads the runner's path from this variable: absolute, as the runner
+  was started (`.` and `..` resolved, a link not followed), on both runners, elevated or not. The
+  elevated relaunch runs the same file and sets it again, so the script sees the file the caller
+  started, never a copy, and a value that came with the caller's environment (one packed script
+  started by another) is replaced. A runner with no file of its own (the `.ps1` text piped to
+  `Invoke-Expression`, the `.sh` read from stdin) removes it. The `.ps1` hands over a plain
+  filesystem path, a UNC path when started from a share; a mapped drive letter stays a drive letter.
+  The variable is inherited by every program the script starts.
 - **Nothing the `.ps1` hands a program is globbed, on any OS.** pwsh on Linux and macOS expands
   wildcards and a leading `~` in every argument to a native program that is not a quoted literal
   in the source, a variable's value included, so the runner writes each call (`sudo` for

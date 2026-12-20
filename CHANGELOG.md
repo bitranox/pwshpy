@@ -6,6 +6,21 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- A packed script finds the path of the runner that started it in `PWSHPY_PACK_RUNNER`, on the `.ps1`
+  and the `.sh`. Its own `sys.argv[0]` is its copy in the per-user cache, so a script that starts its
+  runner again (elevated, or after an update) had no way to name the file. The path is absolute, as
+  the runner was started (`.` and `..` resolved, links not followed); the elevated relaunch (UAC and
+  sudo) runs the same file and sets it again; a value that came with the caller's environment is
+  replaced, and a runner with no file of its own (the `.ps1` text piped to `Invoke-Expression`, the
+  `.sh` read from stdin) removes it. `sh dist/tool.sh` with a script printing both:
+
+  ```text
+  argv[0]: /home/user/work/cache/80263dcfc2d79b1d/tool.py
+  PWSHPY_PACK_RUNNER: /home/user/work/dist/tool.sh
+  ```
+
 ## [1.21.0] - 2026-12-19
 
 ### Security

@@ -3789,6 +3789,37 @@ def test_a_dot_dot_after_a_linked_folder_reports_the_file_the_shell_runs(
     assert _reported_runner(result) == expected, result.stdout + result.stderr
 
 
+#: The shells of this file plus bash in POSIX mode, the /bin/sh of macOS, whose logical cd refuses a
+#: folder that exists only physically (plain bash falls back to the physical folder by itself).
+_SHELLS_AND_BASH_POSIX = _SHELLS + ([("bash-posix", ["bash", "--posix"])] if shutil.which("bash") else [])
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS_AND_BASH_POSIX, ids=[s[0] for s in _SHELLS_AND_BASH_POSIX])
+def test_a_dot_dot_out_of_a_linked_working_folder_runs_and_reports_the_physical_path(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """The caller works in ``home/proj`` -> ``srv/r/proj`` and starts ``../d/where.sh``: the kernel opens
+    ``srv/r/d/where.sh``, while ``home/d``, the folder a logical ``cd ..`` names, does not exist. The run
+    goes ahead (dash, busybox ash and bash --posix refuse that logical cd) and the script gets the
+    physical path of the file the shell opened, with no cd error on stderr."""
+    real_project = tmp_path / "srv" / "r" / "proj"
+    real_project.mkdir(parents=True)
+    (tmp_path / "srv" / "r" / "d").mkdir()
+    (tmp_path / "home").mkdir()
+    linked_project = tmp_path / "home" / "proj"
+    linked_project.symlink_to(real_project, target_is_directory=True)
+    entry = tmp_path / "where.py"
+    entry.write_text(_ENTRY_REPORTING_RUNNER)
+    runner = _pack_sh(entry, tmp_path / "srv" / "r" / "d" / "where.sh")
+    # PWD names the link, as in a shell that cd'd into it: the shell keeps that logical working folder.
+    env = {**_env(tmp_path), "PWD": str(linked_project)}
+    result = _run_as_named(shell, f"../d/{runner.name}", env=env, cwd=linked_project)
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = f"{os.path.realpath(tmp_path / 'srv' / 'r' / 'd')}/{runner.name}"
+    assert _reported_runner(result) == expected, result.stdout + result.stderr
+    assert "cd:" not in result.stderr, result.stderr
+
+
 @pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
 def test_a_folder_named_dash_is_a_folder_not_the_previous_directory(
     tmp_path: Path, shell_id: str, shell: list[str]

@@ -12,11 +12,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   and the `.sh`. Its own `sys.argv[0]` is its copy in the per-user cache, so a script that starts its
   runner again (elevated, or after an update) had no way to name the file. The path is absolute, as
   the runner was started (`.` and `..` resolved, a linked folder kept; on the `.sh` a `..` that
-  follows a linked folder takes that folder's physical path, so the path names the file the shell
-  runs); the elevated relaunch (UAC and sudo) runs the same file and sets it again; a value that came
-  with the caller's environment is replaced, and a runner that cannot name its file removes it: the
-  `.ps1` text piped to `Invoke-Expression`, the `.sh` read from stdin or started by a bare name the
-  shell found on PATH (`$0` then names no file). `sh dist/tool.sh` with a script printing both:
+  follows a linked folder, or a folder whose logical path does not exist, takes that folder's
+  physical path, so the path names the file the shell runs); the elevated relaunch (UAC and sudo)
+  runs the same file and sets it again; a value that came with the caller's environment is replaced,
+  and a runner that cannot name its file removes it: the `.ps1` text piped to `Invoke-Expression`,
+  the `.sh` read from stdin or started by a bare name the shell found on PATH (`$0` then names no
+  file), or when its folder cannot be resolved, which never stops the run. `sh dist/tool.sh` with a
+  script printing both:
 
   ```text
   argv[0]: /home/user/work/cache/80263dcfc2d79b1d/tool.py

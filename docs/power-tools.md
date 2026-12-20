@@ -183,11 +183,11 @@ program's own. The CLI flag is `pwshpy exec --wait-tree -- setup.exe /quiet`.
 
 What counts as "the tree" depends on what the OS can track:
 
-| OS      | Mechanism                                                                                                | Waited for                                                                                  | Not waited for                                                                               |
-|---------|----------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|
-| Windows | A Win32 job object; the program is created suspended and joins the job before it can start anything      | Every descendant, `DETACHED_PROCESS` / `CREATE_NEW_PROCESS_GROUP` children included         | A child created with `CREATE_BREAKAWAY_FROM_JOB` (allowed, so such a program keeps working)  |
-| Linux   | A helper process that is a child subreaper (`PR_SET_CHILD_SUBREAPER`) and reaps until it has no children | Every descendant, double-forked `setsid` daemons included                                   | Nothing that descends from the program                                                       |
-| macOS   | A helper process that starts the program in a new session and waits until that process group is empty    | Descendants that stay in the program's process group (ordinary children, `&` jobs, `nohup`) | A descendant that calls `setsid` or daemonizes: it leaves the group (macOS has no subreaper) |
+| OS | Mechanism | Waited for | Not waited for |
+|---|---|---|---|
+| Windows | A Win32 job object; the program is created suspended and joins the job before it can start anything | Every descendant, `DETACHED_PROCESS` / `CREATE_NEW_PROCESS_GROUP` children included | A child created with `CREATE_BREAKAWAY_FROM_JOB` (allowed, so such a program keeps working) |
+| Linux | A helper process that is a child subreaper (`PR_SET_CHILD_SUBREAPER`) and reaps until it has no children | Every descendant, double-forked `setsid` daemons included | Nothing that descends from the program |
+| macOS | A helper process that starts the program in a new session and waits until that process group is empty | Descendants that stay in the program's process group (ordinary children, `&` jobs, `nohup`) | A descendant that calls `setsid` or daemonizes: it leaves the group (macOS has no subreaper) |
 
 On every OS, work handed to a service manager (systemd, launchd, the Windows service control
 manager, Task Scheduler, an out-of-process COM server) is not a descendant of the program and is
@@ -435,15 +435,15 @@ On the recipient's side the artefact takes a few switches of its own; everything
 to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells the same switches
 `--pwshpy-...`:
 
-| `.ps1` switch        | `.sh` switch             | Effect                                                                                                                                                              |
-|----------------------|--------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `.ps1` switch        | `.sh` switch             | Effect                                                                                                                                                                        |
+|----------------------|--------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `-PwshPyInfo`        | `--pwshpy-info`          | print the manifest (entry, payload hash, uv args, `git source`, `elevate`, `min uv`, cache dir, file list; both runners print the same eight fields) without running anything |
-| `-PwshPyClean`       | `--pwshpy-clean`         | discard the cached extraction and unpack again                                                                                                                      |
-| `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv; never runs `uv self update` (an older uv fails too)                                                                    |
-| `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                   |
-| `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                                            |
-| `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                        |
-| `--`                 | `--`                     | end of the artefact's switches: every word after it goes to your script (see below)                                                                                 |
+| `-PwshPyClean`       | `--pwshpy-clean`         | discard the cached extraction and unpack again                                                                                                                                |
+| `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv; never runs `uv self update` (an older uv fails too)                                                                              |
+| `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                             |
+| `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                                                      |
+| `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                                  |
+| `--`                 | `--`                     | end of the artefact's switches: every word after it goes to your script (see below)                                                                                           |
 
 Details worth knowing:
 
@@ -474,12 +474,15 @@ Details worth knowing:
   update, in a scheduled task) reads the runner's path from this variable: absolute, as the runner
   was started (`.` and `..` resolved, a linked folder kept), on both runners, elevated or not. On
   the `.sh` a `..` that follows a linked folder (`A/link/../tool.sh`) takes that folder's physical
-  path, because the shell opens the file the link leads to, so the path always names the file that
-  runs. The elevated relaunch runs the same file and sets it again, so the script sees the file the
-  caller started, never a copy, and a value that came with the caller's environment (one packed
-  script started by another) is replaced. A runner that cannot name its file removes it: the `.ps1`
-  text piped to `Invoke-Expression`, the `.sh` read from stdin or started by a bare name the shell
-  found on PATH (`bash tool.sh` with `tool.sh` only on PATH), where `$0` names no file. The `.ps1`
+  path, because the shell opens the file the link leads to, and so does a folder whose logical path
+  does not exist (`sh ../d/tool.sh` from a linked working folder `~/proj` -> `/srv/r/proj`, where
+  `~/d` does not exist), so the path always names the file that runs. The elevated relaunch runs
+  the same file and sets it again, so the script sees the file the caller started, never a copy,
+  and a value that came with the caller's environment (one packed script started by another) is
+  replaced. A runner that cannot name its file removes it: the `.ps1` text piped to
+  `Invoke-Expression`, the `.sh` read from stdin or started by a bare name the shell found on PATH
+  (`bash tool.sh` with `tool.sh` only on PATH), where `$0` names no file, or when its folder cannot
+  be resolved; the run itself goes ahead either way. The `.ps1`
   hands over a plain filesystem path, a UNC path when started from a share; a mapped drive letter
   stays a drive letter. The variable is inherited by every program the script starts.
 - **Nothing the `.ps1` hands a program is globbed, on any OS.** pwsh on Linux and macOS expands

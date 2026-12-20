@@ -69,9 +69,9 @@
 #
 # The packed script finds the path of this file in PWSHPY_PACK_RUNNER: absolute, as it was started
 # (the --pwshpy-elevate relaunch runs this same file and sets it again); unset when $0 names no file
-# (this file read from stdin, or started by a bare name the shell found on PATH). The script's own
-# sys.argv[0] is its copy in the per-user cache, so a script that starts this file again, for
-# example elevated, names this path.
+# (this file read from stdin, or started by a bare name the shell found on PATH) or when its folder
+# cannot be resolved. The script's own sys.argv[0] is its copy in the per-user cache, so a script
+# that starts this file again, for example elevated, names this path.
 
 set -eu
 
@@ -1161,10 +1161,13 @@ pwshpy_resolve_managed_python() {
 
 # This file's own path for the packed script (@@PWSHPY_RUNNER_ENV@@): absolute, as the caller named it
 # ($0, relative to the caller's directory, a linked folder kept), or empty when $0 names no file (the
-# text was read from stdin, or $0 is a name bash found on PATH). Where a `..` after a linked folder
-# makes that path name another file than the one the shell opened (the kernel walks the link before
-# the `..`, a logical cd does not), the folder's physical path is used instead. Shell builtins only, so
-# a root run calls nothing from the caller's PATH.
+# text was read from stdin, or $0 is a name bash found on PATH) or when its folder cannot be resolved.
+# Where a `..` after a linked folder makes that path name another file than the one the shell opened
+# (the kernel walks the link before the `..`, a logical cd does not), or the logical folder does not
+# exist at all (dash, busybox ash and bash --posix then refuse the logical cd), the folder's physical
+# path is used instead. The run never depends on this value, so a folder neither way resolves to the
+# file leaves it empty rather than stopping the run. Shell builtins only, so a root run calls nothing
+# from the caller's PATH.
 pwshpy_runner_path() {
     PWSHPY_RUNNER_PATH=
     [ -f "$0" ] || return 0
@@ -1178,15 +1181,16 @@ pwshpy_runner_path() {
         /*) ;;
         *) _rn_dir=./$_rn_dir ;;
     esac
-    pwshpy_runner_path_in -L
-    [ "$PWSHPY_RUNNER_PATH" -ef "$0" ] || pwshpy_runner_path_in -P
+    pwshpy_runner_path_in -L && [ "$PWSHPY_RUNNER_PATH" -ef "$0" ] && return 0
+    pwshpy_runner_path_in -P && [ "$PWSHPY_RUNNER_PATH" -ef "$0" ] && return 0
+    PWSHPY_RUNNER_PATH=
 }
 
-# Sets PWSHPY_RUNNER_PATH from the folder _rn_dir, resolved the way $1 (-L or -P) tells cd and pwd.
+# Sets PWSHPY_RUNNER_PATH from the folder _rn_dir, resolved the way $1 (-L or -P) tells cd and pwd;
+# returns 1, leaving it unchanged, when that cd or pwd fails (the shell's own cd message is dropped).
 pwshpy_runner_path_in() {
     # A trailing x keeps a directory name ending in a newline; CDPATH unset keeps cd from searching.
-    _rn_abs=$(CDPATH='' cd "$1" -- "$_rn_dir" && pwd "$1" && printf x) \
-        || pwshpy_die "cannot determine the directory of $0" 70
+    _rn_abs=$(CDPATH='' cd "$1" -- "$_rn_dir" 2>/dev/null && pwd "$1" && printf x) || return 1
     _rn_abs=${_rn_abs%x}
     _rn_abs=${_rn_abs%?}
     PWSHPY_RUNNER_PATH=${_rn_abs%/}/${0##*/}

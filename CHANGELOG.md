@@ -25,6 +25,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   PWSHPY_PACK_RUNNER: /home/user/work/dist/tool.sh
   ```
 
+### Fixed
+
+- A `.sh` runner started by `zsh tool.sh` printed no help for `--pwshpy-help`: zsh sets `$0` inside
+  a function to the function's name, so the help read a file of that name instead of the runner. The
+  runner now takes its own path once, before any function runs.
+
 ## [1.21.0] - 2026-12-19
 
 ### Security

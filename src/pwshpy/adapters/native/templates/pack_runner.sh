@@ -1434,7 +1434,7 @@ fi
 # Ask for the password with `sudo -v` first: sudo exits 1 when it refuses, which is also an ordinary
 # exit code of the script, so only asking separately lets a refusal exit 77 (EX_NOPERM) instead.
 # No sudo at all is a missing tool (127), not a refusal.
-# Relaunch through /bin/sh rather than exec-ing "$0": a packed file is usually not executable.
+# Relaunch through /bin/sh rather than exec-ing the runner file: a packed file is usually not executable.
 # The explicit -- keeps the script's own arguments from being parsed as wrapper switches again.
 # Never from the relaunch itself (--pwshpy-relaunched): it runs as what sudo gave it, so one that did not
 # end up root (sudoers runas_default naming another account) cannot ask again and again in a file packed

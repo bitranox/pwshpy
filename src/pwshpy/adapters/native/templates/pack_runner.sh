@@ -75,6 +75,10 @@
 
 set -eu
 
+# $0 as the shell started this file, taken here at the top level: inside a function zsh in its native
+# mode sets $0 to the function's name, so every function reads this instead.
+pwshpy_self=$0
+
 # --- root: helpers from fixed system directories --------------------------------------------
 # As root every helper this runner calls (ls, readlink, tar, base64, sha256sum, rm, mkdir, cut,
 # openssl, ...) runs with full rights, so none may come from the PATH the caller handed over: a
@@ -160,7 +164,7 @@ pwshpy_die() {
 
 pwshpy_show_help() {
     # Print the header comment block verbatim - no external help system to depend on.
-    sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^$/p' "$pwshpy_self" | sed 's/^# \{0,1\}//'
 }
 
 # --- capability probes (choose portable tools once) -------------------------------------
@@ -1170,9 +1174,9 @@ pwshpy_resolve_managed_python() {
 # from the caller's PATH.
 pwshpy_runner_path() {
     PWSHPY_RUNNER_PATH=
-    [ -f "$0" ] || return 0
-    case $0 in
-        */*) _rn_dir=${0%/*} ;;
+    [ -f "$pwshpy_self" ] || return 0
+    case $pwshpy_self in
+        */*) _rn_dir=${pwshpy_self%/*} ;;
         *) _rn_dir=. ;;
     esac
     # ./ in front of a relative folder: cd reads a folder named exactly - as the previous directory.
@@ -1181,8 +1185,8 @@ pwshpy_runner_path() {
         /*) ;;
         *) _rn_dir=./$_rn_dir ;;
     esac
-    pwshpy_runner_path_in -L && [ "$PWSHPY_RUNNER_PATH" -ef "$0" ] && return 0
-    pwshpy_runner_path_in -P && [ "$PWSHPY_RUNNER_PATH" -ef "$0" ] && return 0
+    pwshpy_runner_path_in -L && [ "$PWSHPY_RUNNER_PATH" -ef "$pwshpy_self" ] && return 0
+    pwshpy_runner_path_in -P && [ "$PWSHPY_RUNNER_PATH" -ef "$pwshpy_self" ] && return 0
     PWSHPY_RUNNER_PATH=
 }
 
@@ -1193,7 +1197,7 @@ pwshpy_runner_path_in() {
     _rn_abs=$(CDPATH='' cd "$1" -- "$_rn_dir" 2>/dev/null && pwd "$1" && printf x) || return 1
     _rn_abs=${_rn_abs%x}
     _rn_abs=${_rn_abs%?}
-    PWSHPY_RUNNER_PATH=${_rn_abs%/}/${0##*/}
+    PWSHPY_RUNNER_PATH=${_rn_abs%/}/${pwshpy_self##*/}
 }
 
 # Sets PWSHPY_CALLER_CWD to the physical working directory, a trailing newline in its name included
@@ -1474,7 +1478,7 @@ if [ "$PWSHPY_WANT_ELEVATE" = "1" ] && [ "$PWSHPY_AS_ROOT" != "1" ] && [ "$PWSHP
     # relaunch's parent would be this shell's own parent, which holds no credential, so sudo -n would
     # refuse with 1, an exit code the script could have returned too ([R8]).
     # shellcheck disable=SC2086
-    sudo -n /bin/sh "$0" --pwshpy-relaunched $PWSHPY_FWD "$@"
+    sudo -n /bin/sh "$pwshpy_self" --pwshpy-relaunched $PWSHPY_FWD "$@"
     exit $?
 fi
 

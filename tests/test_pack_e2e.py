@@ -7437,6 +7437,23 @@ def test_the_packed_script_gets_the_absolute_path_of_its_runner(tmp_path: Path, 
     assert _same(Path(reported), runner), (reported, str(runner))
 
 
+@pytest.mark.os_posix
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a directory symlink needs a privilege or developer mode on Windows"
+)
+def test_a_runner_started_through_a_linked_folder_reports_the_link(tmp_path: Path) -> None:
+    """Named through a symlinked folder, the .ps1 hands over the path as the caller named it, the link kept:
+    the exact string, which a link-following (resolved) path would fail, not merely the same file."""
+    folder = tmp_path / "real"
+    folder.mkdir()
+    packed = pack_script(_runner_reporting_entry(tmp_path), folder / "where.ps1")
+    runner = _as_this_invoker(Path(packed.output_path), [])
+    (tmp_path / "link").symlink_to(folder, target_is_directory=True)
+    result = _run_by_name(runner, f"link/{runner.name}", cwd=tmp_path, env=_isolated_cache(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _reported_runner(result) == f"{tmp_path}/link/{runner.name}", result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     "elevated",
     [

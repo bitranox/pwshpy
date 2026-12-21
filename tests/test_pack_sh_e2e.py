@@ -957,7 +957,8 @@ def test_as_root_a_root_owned_uv_still_runs(tmp_path: Path, shell_id: str, shell
     """The trusted fallback: after skipping the planted one, the root-owned system uv runs."""
     _needs_managed_python()
     planted = _planted_uv(tmp_path)
-    runner = _trust_runner(tmp_path, hide_system_uv=False, as_root=True)
+    # The managed Python this test provides belongs to its own uid, which a root run would refuse.
+    runner = _trust_runner(tmp_path, hide_system_uv=False, as_root=True, trust_my_uid=True)
     environment = _trust_env(tmp_path, planted.parent)
     result = _run(shell, runner, "--pwshpy-no-install-uv", env=environment)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1002,7 +1003,8 @@ def test_as_root_a_trusted_pinned_uv_runs(tmp_path: Path) -> None:
     """As root a root-owned pin is used, even with a planted uv first on PATH."""
     _needs_managed_python()
     planted = _planted_uv(tmp_path)
-    runner = _trust_runner(tmp_path, hide_system_uv=True, as_root=True)
+    # The managed Python this test provides belongs to its own uid, which a root run would refuse.
+    runner = _trust_runner(tmp_path, hide_system_uv=True, as_root=True, trust_my_uid=True)
     environment = _trust_env(tmp_path, planted.parent)
     result = _run(["sh"], runner, "--pwshpy-uv", str(_SYSTEM_WIDE_UV), env=environment)
     assert result.returncode == 0, result.stdout + result.stderr

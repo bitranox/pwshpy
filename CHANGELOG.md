@@ -17,11 +17,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   program the script starts without the administrator rights can therefore no longer open the
   script's files or run the `python.exe` of its cached environment, only the managed Python. One of
   the two caches that is there already and lets another account read it is refused with exit code
-  127: remove it and run again elevated. The first elevated run after the update therefore downloads a managed Python and fills a uv
-  cache of its own (offline, or with `UV_PYTHON_DOWNLOADS` set to `never` or `manual`, install the
-  Python there first: `uv python install` elevated, with `UV_PYTHON_INSTALL_DIR` set to
-  `<Program Files>\Common Files\pwshpy\uv\python`). `PWSHPY_PACK_CACHE` still decides where the
-  payload unpacks. A run that is not elevated, and every run on Linux and macOS, is unchanged.
+  127: remove it and run again elevated. The first elevated run after the update therefore downloads
+  a managed Python and fills a uv cache of its own (offline, or with `UV_PYTHON_DOWNLOADS` set to
+  `never` or `manual`, install the Python there first: `uv python install` elevated, with
+  `UV_PYTHON_INSTALL_DIR` set to `<Program Files>\Common Files\pwshpy\uv\python`).
+  `PWSHPY_PACK_CACHE` still decides where the payload unpacks. A run that is not elevated, and every
+  run on Linux and macOS, is unchanged.
 - Packed `.ps1` runner, elevated on Windows: when it finds no uv it trusts, it installs uv into the
   machine folder (`<Program Files>\Common Files\pwshpy\uv\bin`) instead of
   `%USERPROFILE%\.local\bin`, and leaves the account's `PATH` as it is; the packed script finds that
@@ -76,6 +77,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   once. Such a message now reads as text (undecodable bytes as U+FFFD, repeated values one per
   line), the most severe repeated priority counts, and a priority that is no number gives the level
   `Unknown`.
+- Documentation that could mislead: the exit codes (a refusal for lack of rights is 13, 5 on Windows,
+  also for `--strict`, `stop_service` and `register_scheduled_task`), the errors `ps.cmdlet` returns
+  instead of raising, the listings that skip an item without a warning, the install commands with a
+  dependency cooldown, where to report a vulnerability, and what CI checks. The CLI reference also
+  lists the global options and says that `restart_computer` and `stop_computer` close every
+  application without asking.
 
 ## [1.22.0] - 2026-12-20
 

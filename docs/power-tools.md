@@ -31,7 +31,9 @@ command, `/bin/sh` with the stub that gives root's pwsh root's own home and then
 see below), silently, and when it may,
 the command runs as `sudo -n <command>` at once. Probing the very program keeps a rule for some other
 program only from passing the check and then refusing the command; for a `.ps1` that includes a rule
-naming only `pwsh`, which is asked for the password as before. sudo's default
+naming only `pwsh`, which is asked for the password as before. An explicit `executable=` and a frozen
+build are never probed (only a Python can be run to do nothing), so they start at `sudo -v` below, and
+a `NOPASSWD` user can be asked. sudo's default
 `verifypw=all` is why the check comes first: `sudo -v` wants a password unless every sudoers rule of
 the user is `NOPASSWD`, so beside Ubuntu's `%sudo` rule it asked for one the command does not need.
 Otherwise the password is asked by `sudo -v` first, and only then is the command run, as
@@ -178,8 +180,10 @@ r = ps.exec(["setup.exe", "/quiet"], wait_tree=True, timeout=3600)
 
 `ps.exec` then returns only after the program AND every process it started have exited, and
 `timeout=` covers that whole wait: on expiry every process in the tree is killed and
-`OperationTimeoutError` is raised, so nothing is left running. `exit_code` is still the started
-program's own. The CLI flag is `pwshpy exec --wait-tree -- setup.exe /quiet`.
+`OperationTimeoutError` is raised. A process outside the tree (the "Not waited for" column below) is
+not killed. On Windows a process of the tree that still runs 10 s after the kill raises a plain
+`NativeCallError` instead. `exit_code` is still the started program's own. The CLI flag is
+`pwshpy exec --wait-tree -- setup.exe /quiet`.
 
 What counts as "the tree" depends on what the OS can track:
 
@@ -347,6 +351,12 @@ Windows or a `.sh` for POSIX: it unpacks itself into a per-user cache, installs 
 has none, runs the script, and exits with the script's own exit code. Nothing needs to be installed
 first, not even Python.
 
+The cache is the directory `pwshpy-pack` in `%LOCALAPPDATA%` on Windows, and in `$XDG_CACHE_HOME`, or
+`~/.cache` where that is not set, on Linux and macOS; an elevated run has its own (see below). The
+environment variable `PWSHPY_PACK_CACHE` names another directory to use in its place. Each packed file
+unpacks into a folder of its own there, named after the first 16 hex digits of its payload hash;
+`-PwshPyInfo` / `--pwshpy-info` prints the full path.
+
 ```python
 from pwshpy import ps, PackOptions, RunnerFormat
 
@@ -430,7 +440,9 @@ found, the minimum and the remedy. A uv the installer has just put there is not 
 above the minimum runs (also one found further on, as above), an older one stops the run with 127.
 Elevated on Windows the runner keeps uv current in another way, without `uv self update`, described
 below. A `-PwshPyUv` / `--pwshpy-uv` path is used as given; a runner with no minimum never asks uv's version
-and never updates it.
+and never updates it. The line that announces an installation goes to stdout from the `.ps1` and to
+stderr from the `.sh`, so a caller that captures a `.ps1`'s stdout gets it in front of the script's
+output.
 
 On the recipient's side the artefact takes a few switches of its own; everything else is forwarded
 to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells the same switches
@@ -442,7 +454,7 @@ to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells 
 | `-PwshPyClean`       | `--pwshpy-clean`         | discard the cached extraction and unpack again                                                                                                                                |
 | `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv; never runs `uv self update` (an older uv fails too)                                                                              |
 | `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                             |
-| `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty                                                                                      |
+| `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty, 127 if there is none                                                                |
 | `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                                  |
 | `--`                 | `--`                     | end of the artefact's switches: every word after it goes to your script (see below)                                                                                           |
 
@@ -462,7 +474,8 @@ Details worth knowing:
 - **`--` ends the artefact's switches.** Forwarding words you did not write yourself (another
   user's command, a value read from a file, an updater rerunning a command), put `--` in front of
   them: nothing after it is read as a switch, so a forwarded `-PwshPyUv` cannot pick the `uv` and a
-  forwarded `-PwshPyClean` or `-PwshPyRelay` cannot steer the run. A `--` that comes before every
+  forwarded `-PwshPyClean` or `-PwshPyRelay` (a switch only the elevated relaunch sets) cannot steer
+  the run. A `--` that comes before every
   script argument is the artefact's and is not passed on (`-- --` hands the script a leading `--`);
   one after a script argument reaches the script, so `tool a -- b` works as before. The `.ps1` reads
   its switches anywhere up to that `--` and in any case; the `.sh` reads them only up to the first
@@ -517,7 +530,8 @@ Details worth knowing:
   payload, a cache it cannot write, an error the `uv` installer throws) as a `pwshpy: the elevated child failed before running the
   script: <error>` line on stderr with exit code 70. A `uv` that is still missing or refused after
   that exits 127, as in a direct run, and a script that itself exits 70 gives the same code: the
-  stderr line is what tells them apart. Only a child stopped before it can run a line of the runner (a
+  stderr line is what tells them apart. A run without that relaunch exits 1 on a corrupt payload
+  or a cache it cannot write. Only a child stopped before it can run a line of the runner (a
   Group Policy execution policy, a closed window) leaves nothing to relay; then the parent prints a
   `pwshpy: the elevated child produced no output` line and exits with the child's code. While nothing
   new arrives for about a second, a parent writing to a console shows an ASCII spinner (`|`, `/`, `-`,
@@ -579,14 +593,17 @@ Details worth knowing:
   database, never the caller's `HOME`, `XDG_BIN_HOME` or `CARGO_HOME`), and when it finds no uv it
   runs uv's installer with only that home and the fixed `PATH` above in its environment, under umask
   022, so the caller's installer, proxy and certificate variables choose neither what is downloaded
-  nor where it lands. Every run downloads the installer to a file first (with `curl`, then `wget`
+  nor where it lands. On Linux and macOS every run downloads the installer to a file first (with `curl`, then `wget`
   when `curl` fails; as root into the account's private temporary directory, otherwise into a new
   directory in `TMPDIR`, default `/tmp`, which must already exist and be writable by the caller: a
   missing one is never created, the run stops with exit code 70 and `cannot create a temporary
   directory for uv's installer in <TMPDIR>`) and runs it only when the download succeeded: when
   neither downloads it, the run stops with exit code 127 and `could not download uv's installer from
   https://astral.sh/uv/install.sh (<each downloader> exited <code>)`, a downloader that exits 0
-  without delivering a file counted as failed (`exited 0 with nothing downloaded`).
+  without delivering a file counted as failed (`exited 0 with nothing downloaded`). On Windows the
+  runner downloads `https://astral.sh/uv/install.ps1` itself (`Invoke-RestMethod`) into `TEMP`, an
+  elevated run into its own private one (see below); a failed download ends the run with PowerShell's
+  own error and exit code 1, or 70 from the child of `-PwshPyElevate`.
   Behind a proxy, a root run therefore needs uv installed for root beforehand, or the proxy set in
   root's own `~/.curlrc` (curl) or `/etc/wgetrc` or `~/.wgetrc` (wget); the caller's
   `https_proxy`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE` do not apply, the system's CA
@@ -741,15 +758,16 @@ Details worth knowing:
   whose target leaves the directory (as spelled, or where the directory really lies when it is
   reached through a link), or is a network path, is refused whatever the target's ACL, with `the
   link <link> points to <target>, outside <dir>`. uv's own minor-version junctions point inside.
-  One another account can modify stops the run with `refusing uv's managed-Python
-  directory <dir>: <reason>` (the reason names the entry) and exit code 127, and uv never runs.
+  One another account can modify stops the run with `pwshpy: refusing uv's managed-Python
+  directory <dir>: <reason>` (the reason names the entry) and exit code 127, and uv never runs. The
+  `.sh` starts this line and the other `refusing` lines below with `pwshpy pack:` instead of `pwshpy:`.
   Measured, read only: on a Linux host its two listings took about 0.8 s for 85,640 entries (15
   installs); on a Windows host about 2 to 2.5 s per install under PowerShell 7 and 3 to 3.5 s under
   Windows PowerShell 5.1 (9.9 to 11.3 s and 13.8 to 17.9 s over three runs for five installs, 18,771
   entries), paid by every elevated `.ps1` run there. Paths longer than 260 characters are read in
   their extended-length form, which Windows PowerShell 5.1 needs. The path uv then finds must pass
-  the same check (see above, the directories above it included), or the run stops with `refusing the
-  Python uv found at <path>: <reason>` and exit code 127. Both refusals name the remedy: on POSIX
+  the same check (see above, the directories above it included), or the run stops with `pwshpy:
+  refusing the Python uv found at <path>: <reason>` and exit code 127. Both refusals name the remedy: on POSIX
   make the path named in the reason root's alone (`chown root`, then `chmod go-w`, with `-R` for a
   directory), on Windows take every other account's write access off it; or remove uv's
   managed-Python directory and install the Python again: on Windows the next elevated run does, on
@@ -896,7 +914,7 @@ Details worth knowing:
   HOME=<home>` on stderr), and `TMPDIR`, `TMP` and `TEMP` all name `<home>/.cache/pwshpy-tmp`, a
   directory only that account can enter, judged like the pack cache before and after
   it is created (`pwshpy: setting TMPDIR=<dir>` on stderr; a directory another account can modify
-  stops the run with `refusing the temporary directory` and exit code 127), so no temporary file or
+  stops the run with `pwshpy: refusing the temporary directory` and exit code 127), so no temporary file or
   directory uv, git or a build backend makes as root sits where the caller could swap it for a link.
   Before, uv and git used the ones `sudo -E` or `env_keep` handed over:
   uv read the caller's netrc and credentials file and created root-owned directories below the
@@ -952,8 +970,12 @@ Details worth knowing:
   `<Program Files>\Common Files\pwshpy\pwshpy-pack`, never below `LOCALAPPDATA`. A root run decides the modes of
   what it unpacks itself (directories 0755, nothing group- or world-writable), so a caller's umask
   002 no longer gets its own unpack refused. Both runners serialize a cold-cache extraction with an
-  atomic lock (`FileShare.None` on Windows, a lock file created under `noclobber` on POSIX), so two
-  concurrent first runs never race.
+  atomic lock, the file `<cache dir>.lock` (held open by the `.ps1`, created under `noclobber` by the
+  `.sh`), so two concurrent first runs never race. A run that finds it held waits about 60 s (`.ps1`)
+  or 10 minutes (`.sh`), then stops with `timed out` and `waiting to unpack` in its error and exit code
+  1 (70 from the child of `-PwshPyElevate`). A `.sh` run that was killed while it unpacked (`kill -9`, a
+  power cut) leaves its lock file behind, and the next first run waits for it in vain: delete
+  `<cache dir>.lock` when no run is active.
 - **Packing is deterministic**: identical sources produce identical bytes (the `.sh` tar is built
   with fixed mtime/mode/order), so the payload hash is a stable cache key and two builds are
   comparable.
@@ -973,8 +995,10 @@ info = ps.get_command("Get-Item")  # typed introspection
 
 AD / Exchange / Azure and any other module cmdlet run this way too; a few common ones have typed
 shortcuts (`ps.get_ad_user(Filter="*")`, `ps.get_mailbox(...)`, `ps.get_az_vm(...)`). CLI:
-`pwshpy run "..."`, `pwshpy cmdlet Get-ChildItem -p Path=C:/logs -p Recurse=true`,
-`pwshpy get_command Get-Item`. These need the `[full]` extra plus the module installed.
+`pwshpy run "..."`, `pwshpy cmdlet Get-ChildItem -p Path=C:/logs -p Filter=*.log`,
+`pwshpy get_command Get-Item`. The CLI's `-p` binds strings only, so a switch such as `-Recurse` needs
+`run` there. All of these need the `[full]` extra, the .NET 10 runtime and PowerShell 7.6, and a module
+cmdlet also its module (see [INSTALL.md](../INSTALL.md)).
 
 ## Whole classes of gotchas, gone by design (with tests that keep it that way)
 
@@ -989,8 +1013,10 @@ shortcuts (`ps.get_ad_user(Filter="*")`, `ps.get_mailbox(...)`, `ps.get_az_vm(..
   and `Administrateurs` on French; pwshpy carries the SID as the canonical field and the localized
   name as display only, so identity does not break across locales. See
   [locale-and-identity.md](locale-and-identity.md).
-- **Errors are exceptions.** Every failure raises a `PwshPyError`. No terminating-vs-non-terminating,
-  no `-ErrorAction Stop`, no swallowed error.
+- **Errors are exceptions.** A failed operation raises a `PwshPyError`, an argument out of range a
+  `ValueError`. No terminating-vs-non-terminating, no `-ErrorAction Stop`. One exception: `ps.cmdlet`
+  and the module shortcuts hand you the cmdlet's error stream in `.errors` (`.had_errors` says there is
+  one) instead of raising; `ps.run` raises.
 
-Every native read command is pinned by an oracle test that compares its records to the real cmdlet
+Most native read commands are pinned by an oracle test that compares their records to the real cmdlet
 (`Get-Service`, `Get-WinEvent`, ...) on locale-invariant fields, so these properties stay true.

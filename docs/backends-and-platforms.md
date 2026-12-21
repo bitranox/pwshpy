@@ -10,9 +10,10 @@ so the pipeline composes over either source.
 win32 / wmi / winreg / psutil / stdlib socket bindings. Fast, no .NET. This is the default for
 common cmdlets.
 
-- The **portable subset** (psutil + stdlib socket / os.environ) works on every OS: processes,
-  connections, disks, uptime, resolve, test-connection, env, network adapters, computer info, the
-  current identity, and the images of a WIM file (`get_windows_image` reads the file itself, no DISM).
+- The **portable subset** (psutil + the standard library) works on every OS: processes (listing,
+  stopping, waiting), TCP connections, UDP endpoints, disks, uptime, resolve, test-connection, env,
+  network adapters, IP addresses, files and folders (list, read, test, create, copy, move, remove),
+  computer info, the current identity, and the images of a WIM file (`get_windows_image` reads the file itself, no DISM).
 - **Known folders** (`get_known_folder`) are portable too, with one resolver per OS that answers
   what pwsh's `[Environment]::GetFolderPath` answers there (see [Known folders](#known-folders)).
 - The **portable native subsystems** dispatch by OS - win32 on Windows, an honest Linux backend
@@ -28,10 +29,11 @@ common cmdlets.
   Windows and as root on Linux, and logon triggers, every-N-days daily triggers and logon types are
   Windows-only (the full table is in
   [Library & Pipeline](library-usage.md#scheduled-tasks-principal-run-level-and-triggers)).
-- Only six are **Windows-only**, having no honest Linux analog: the registry (Linux config is
-  files), CIM/WMI, hotfixes, the Windows Update search, clearing an event log (journald has no
-  per-log clear), and shortcuts (`.lnk`, a Windows shell file format: `get_shortcut` /
-  `new_shortcut`).
+- Seven are **Windows-only**. Six have no honest Linux analog: the registry (Linux config is files),
+  CIM/WMI, hotfixes, the Windows Update search, clearing an event log (journald has no per-log
+  clear), and shortcuts (`.lnk`, a Windows shell file format: `get_shortcut` / `new_shortcut`). The
+  seventh is restarting or shutting down the computer (`restart_computer` / `stop_computer`); use
+  `sudo shutdown` elsewhere.
 
 ## Known folders
 
@@ -79,7 +81,8 @@ for the Linux home. An oracle test runs pwsh on each OS and compares its answers
 The PowerShell 7.6 engine on .NET 10, hosted **in-process** via pythonnet, behind the optional
 `[full]` extra. It covers the long tail (AD / Exchange / Azure / any module-only cmdlet) and runs
 existing `.ps1` at full fidelity - never as a subprocess. Without `[full]`, any .NET call raises a
-clear `FeatureUnavailableError` and loads no .NET.
+clear `FeatureUnavailableError` and loads no .NET. The runtime is looked up through `DOTNET_ROOT`; when
+that is unset and `~/.dotnet` exists, pwshpy sets it to that directory for the process.
 
 The engine's assemblies come from an **installed PowerShell 7.6**, not from a package: pwshpy loads
 `System.Management.Automation.dll` and its dependencies from `PWSHPY_POWERSHELL_HOME` when set,
@@ -106,8 +109,9 @@ and `$global:` state is no longer shared between them.
   and `systemd-python` packages they use install on Linux only), and so do the credential store
   (macOS has no Secret Service) and the ACL commands. Creating or changing local accounts runs
   shadow-utils (`useradd`, `groupadd`, `usermod`, `gpasswd`), which macOS does not ship.
-- **Windows:** the same surface on win32 backends, plus the six Windows-only subsystems
-  (registry, CIM/WMI, hotfixes, Windows Update search, clearing an event log, shortcuts), and .NET.
+- **Windows:** the same surface on win32 backends, plus the seven Windows-only subsystems
+  (registry, CIM/WMI, hotfixes, Windows Update search, clearing an event log, shortcuts, restarting
+  or shutting down the computer), and .NET.
 - **Every OS:** the portable power tools `ps.exec`, `ps.write_text` / `ps.write_text_stream` /
   `ps.write_records`, `ps.get_content_lines`, `ps.download_file`, `ps.invoke_web_request` /
   `ps.invoke_rest_method`, `ps.pack_script` / `ps.unpack_script`, `ps.is_elevated`,
@@ -134,8 +138,8 @@ The native surface, the CLI and the in-process .NET host are all implemented. De
 core on Linux for a fast loop; Windows remains the authoritative integration target for the win32
 backends and real .NET, since neither installs on Linux.
 
-Making services, event log, scheduled tasks, local accounts, ACLs, elevation relaunch and the
-credential store portable to Linux is **done** - each dispatches by OS. Only the registry, CIM/WMI,
-hotfixes, the Windows Update search, clearing an event log and shortcuts remain Windows-only,
-deliberately: they have no honest Linux equivalent. The
+Services, the event log, scheduled tasks, local accounts, ACLs, the elevation relaunch and the
+credential store dispatch by OS and work on Linux too. The registry, CIM/WMI, hotfixes, the Windows
+Update search, clearing an event log, shortcuts, and restarting or shutting down the computer are
+Windows-only, deliberately. The
 [portability roadmap](portability-roadmap.md) tracks the detail.

@@ -8,12 +8,12 @@ recorded here so every omission is justified, not accidental. When a concern is
 
 ## Decision categories
 
-| Category  | Covers                                                                 | Why it wins in a Python script                                                                                                                                                             |
-|-----------|------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| PIPELINE  | filtering, sorting, selecting, shaping the result set                  | Python predicates over the lazy pipeline (`.where` / `.sort_by` / `.select` / `.take` / `.first`) are typed, composable, and more expressive than cmdlet params                            |
+| Category  | Covers                                                                 | Why it wins in a Python script                                                                                                                                                                    |
+|-----------|------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| PIPELINE  | filtering, sorting, selecting, shaping the result set                  | Python predicates over the lazy pipeline (`.where` / `.sort_by` / `.select` / `.take` / `.first`) are typed, composable, and more expressive than cmdlet params                                   |
 | PYTHON    | scripting / host concerns (errors, streams, capture, format)           | Python already owns these: `try/except` + the `PwshPyError` tree, our `lib_log_rich` logging, plain variables, `--json` / `--jsonl` / pydantic-core; some results are trivially derived in Python |
-| INTEGRATE | a genuine input, scope, or DATA capability the pipeline cannot emulate | the data must be fetched differently and has no Python-side substitute, so it becomes a method arg, a CLI option, or a record field                                                        |
-| N/A       | interactive or PowerShell-host-only behaviour                          | no meaning for an in-process library: pipeline object binding, `-Confirm` / `-WhatIf` on a read verb, the PS formatting engine                                                             |
+| INTEGRATE | a genuine input, scope, or DATA capability the pipeline cannot emulate | the data must be fetched differently and has no Python-side substitute, so it becomes a method arg, a CLI option, or a record field                                                               |
+| N/A       | interactive or PowerShell-host-only behaviour                          | no meaning for an in-process library: pipeline object binding, `-Confirm` / `-WhatIf` on a read verb, the PS formatting engine                                                                    |
 
 The Windows oracle tests the INTEGRATE decisions and the default record fields
 against real PowerShell; this document justifies every PIPELINE / PYTHON / N/A
@@ -50,6 +50,9 @@ Parameter sets (PS 7.x): Default (`-Name`), DisplayName, InputObject. PS 7 has
 INTEGRATE decisions plus the ServiceController fields worth carrying by default
 (the oracle compares these against `Get-Service | Select-Object *`):
 
+The sources are the Windows ones. On Linux the values come from systemd over D-Bus, and `service_type`
+is `None`. `ps.get_service(strict=True)` raises on a service it cannot read instead of skipping it.
+
 | Field                | Source (win32service)                     | Enum / note                                                                 |
 |----------------------|-------------------------------------------|-----------------------------------------------------------------------------|
 | `name`               | service key name (`EnumServicesStatusEx`) | the short name                                                              |
@@ -62,21 +65,12 @@ INTEGRATE decisions plus the ServiceController fields worth carrying by default
 | `can_pause_continue` | controls-accepted flags                   |                                                                             |
 | `required_services`  | `QueryServiceConfig` dependencies         | `list[str]` of service names                                                |
 
-Mutating verbs (`Start`/`Stop`/`Restart`/`Set`/`New`/`Remove-Service`) belong to
-the destructive-action design (handover section 3), NOT this read subsystem.
+The mutating verbs are methods of their own: `ps.start_service`, `ps.stop_service`,
+`ps.restart_service` and `ps.set_service`. `New-Service` and `Remove-Service` have no pwshpy method.
 
-## To document as each command is built or retrofitted
+## Commands without a parameter table
 
-Read commands whose full parameter analysis is still TODO (same table format):
-
-- Portable, already shipped: Get-Process, Get-Volume / Get-PSDrive,
-  `Get-ChildItem env:`, Resolve-DnsName (note `-Type` is INTEGRATE - a query
-  input), Get-NetTCPConnection, Get-Uptime, Test-Connection.
-- Registry: Get-ItemProperty / Get-ChildItem (note `-Recurse` is INTEGRATE - a
-  scope the flat pipeline cannot emulate).
-- Windows-only, no honest Linux analog: Get-CimInstance, Get-HotFix, the
-  Windows Update search (`get_windows_update`), the shortcut verbs
-  (`get_shortcut`, `new_shortcut`), Clear-EventLog and the registry verbs.
-  Get-WinEvent, scheduled tasks, local accounts and ACLs are
-  portable (journald / systemd timers / pwd+grp / POSIX ACL xattr on Linux) -
-  see docs/portability-roadmap.md.
+Only `Get-Service` has its table here. For every other command [COMMANDS.md](../COMMANDS.md) shows the
+parameters pwshpy takes. Two parameters are INTEGRATE by the rule above, since the pipeline cannot
+emulate them, and are not offered: `-Type` of `Resolve-DnsName`, and `-Recurse` of `Get-ChildItem` on a
+registry key. Which commands work on which OS is in the [portability roadmap](portability-roadmap.md).

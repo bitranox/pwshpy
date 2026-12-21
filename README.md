@@ -76,18 +76,18 @@ against that tasting menu of betrayals, here is what you get instead:
 - **Memory-bounded by default.** The natural way to write it is also the way that does not fall over
   on a twenty-million-row event log. Streaming is the default, not something you remember.
 - **You can actually debug it.** When it breaks you get a Python traceback pointing at the exact
-  line, `breakpoint()` works anywhere (even "mid-pipeline" - it is ordinary iteration), and every
-  failure is an exception. Nothing gets appended to a global `$Error` list and quietly skipped.
+  line, `breakpoint()` works anywhere (even "mid-pipeline" - it is ordinary iteration), and a failed
+  native call raises instead of being appended to a global `$Error` list.
 - **A colleague can review it.** It reads as plain Python. A reviewer does not need to know where
   the bodies are buried to approve the pull request.
 - **Identity survives a locale.** Principals are keyed by SID, not by a group name Microsoft
   translates, so a script written on an English box still works on a German one.
-- **One script, every machine.** A large part of pwshpy is the same bytes on Windows, macOS, and
-  Linux - not just processes and files, but services, the event log, scheduled tasks, local
-  accounts, ACLs, the credential vault, and the elevation relaunch, each on its native backend
-  (win32 on Windows; systemd, journald, `pwd`/`grp`, the ACL xattr, the desktop keyring, `sudo` on
-  Linux; ACLs are Windows and Linux only), never a shelled-out fake. The second script, the `.sh`
-  twin that always drifts, does not exist.
+- **One script, every machine.** A large part of pwshpy is the same bytes on Windows and Linux -
+  not just processes and files, but services, the event log, scheduled tasks, local accounts, ACLs,
+  the credential vault, and the elevation relaunch, each on its native backend (win32 on Windows;
+  systemd, journald, `pwd`/`grp`, the ACL xattr, the desktop keyring, `sudo` on Linux), never a
+  shelled-out fake. macOS has the portable core, reading local accounts, and the elevation relaunch.
+  The second script, the `.sh` twin that always drifts, does not exist.
 - **Hand it over as one self-sufficient file.** `pwshpy pack tool.py` folds a Python script and
   every local module it imports into a single self-extracting file - a `.ps1` for Windows or a
   `.sh` for POSIX (`pwshpy pack tool.py -o tool.sh`). Give that one file to anyone: it unpacks
@@ -124,18 +124,20 @@ on a one-line change means editing two files in two languages and testing on two
 
 A large part of pwshpy is portable by construction. The portable core - processes, network, disks,
 files, environment, `exec`, HTTP downloads, the admin check, the credential prompt - is the same
-bytes on Windows, macOS, and Linux. So are the pieces a real setup script actually leans on: services
-(win32service / systemd), the event log (win32evtlog / journald), scheduled tasks (Task Scheduler /
-systemd timers), local users and groups (win32net / `pwd`/`grp`), the credential vault (Credential
-Manager / the desktop keyring), and the elevation *relaunch* (UAC / `sudo`) - each on its native
-backend, talked to over its own API, never a shelled-out impersonation. So a provisioning or setup
-script written once, in Python, runs on every box unchanged. No `if ($IsWindows)` fork, no parallel
-`.sh` sliding out of sync.
+bytes on Windows, macOS, and Linux. The pieces a real setup script actually leans on are the same on
+Windows and Linux: services (win32service / systemd), the event log (win32evtlog / journald),
+scheduled tasks (Task Scheduler / systemd timers), local users and groups (win32net / `pwd`/`grp`),
+ACLs (DACL / POSIX ACL), the credential vault (Credential Manager / the desktop keyring), and the
+elevation *relaunch* (UAC / `sudo`) - each on its native backend, talked to over its own API, never a
+shelled-out impersonation. So a provisioning or setup script written once, in Python, runs on both
+unchanged. No `if ($IsWindows)` fork, no parallel `.sh` sliding out of sync. On macOS, reading local
+users and groups and the elevation relaunch work too; services, the event log, scheduled tasks,
+ACLs and the credential vault raise `PlatformUnsupportedError` there, and accounts cannot be changed.
 
 ```python
 from pwshpy import ps
 
-# the same lines on Windows, macOS, and Linux
+# the same lines on Windows and Linux; all but get_service on macOS too
 ps.require_elevation()  # honest #Requires, any OS
 ps.exec(["git", "clone", "https://github.com/acme/app", "/opt/app"]).check()
 ps.write_text("/opt/app/config.toml", "port = 8080\n")  # UTF-8, no BOM, identical bytes
@@ -148,8 +150,8 @@ ps.pack_script("setup.py")  # -> setup.ps1: one file that installs uv, unpacks, 
 
 Services, the event log, scheduled tasks, local accounts, ACLs, the credential vault, and the
 elevation *relaunch* all run natively on both Windows and Linux, verified on a real box on each. The
-only subsystems that stay Windows-only are the ones with no honest Linux analog - the registry,
-CIM/WMI, hotfixes, the Windows Update search and shortcuts (`.lnk`) (the
+only subsystems that stay Windows-only are the registry, CIM/WMI, hotfixes, the Windows Update
+search, shortcuts (`.lnk`), clearing an event log, and restarting or shutting down the computer (the
 [portability roadmap](docs/portability-roadmap.md) has the reasoning). The ambition is
 deliberately dull and rather large: one setup script, every machine.
 
@@ -213,7 +215,7 @@ for service in ps.get_service():
 if svc is None:
     raise SystemExit("no such service")
 
-# 3. Every failure raises a PwshPyError - no -ErrorAction Stop to remember, no swallowed error.
+# 3. A failed call raises a PwshPyError - no -ErrorAction Stop to remember, no swallowed error.
 if svc.status is not ServiceState.RUNNING:
     ps.start_service("Spooler")
 
@@ -261,11 +263,11 @@ pwshpy invoke_cim_method Win32_Tpm IsReady --namespace root/cimv2/Security/Micro
 pwshpy get_windows_update --timeout 600 --jsonl
 
 # a scheduled task with a principal, a run level and triggers (Task Scheduler or systemd timers)
-pwshpy register_scheduled_task '\Maintenance\NightlyBackup' --program 'C:\Tools\backup.exe' \
+pwshpy register_scheduled_task '\NightlyBackup' --program 'C:\Tools\backup.exe' \
     --run-as local_system --run-level highest --daily 2026-11-01T03:00:00+01:00 --at-boot
 
 # New-ScheduledTaskSettingsSet: start on battery, stop after 72 hours, ignore a start while it runs
-pwshpy register_scheduled_task '\Maintenance\Repair' --program 'C:\Tools\repair.exe' \
+pwshpy register_scheduled_task '\Repair' --program 'C:\Tools\repair.exe' \
     --run-as local_system --run-level highest --allow-start-if-on-batteries \
     --execution-time-limit 72:00:00 --multiple-instances ignorenew
 
@@ -303,7 +305,7 @@ try:
 except OperationTimeoutError as exc:  # the whole tree was killed
     print(f"setup still running after {exc.timeout}s")
 ps.register_scheduled_task(
-    "\\Maintenance\\NightlyBackup",
+    "\\NightlyBackup",
     program="C:\\Tools\\backup.exe",
     principal=TaskPrincipal.system(),  # SYSTEM, elevated
     triggers=[DailyTrigger(at=datetime(2026, 11, 1, 3, tzinfo=timezone(timedelta(hours=1)))), BootTrigger()],

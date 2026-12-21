@@ -36,8 +36,9 @@ Linux now.
 
 ## Build order
 
-Ranked value / (1 - risk). Read sides need no root and verify in CI; mutating verbs need a root Linux
-box (like the Windows mutating tests need a throwaway Windows VM).
+Ranked value / (1 - risk). Read sides need no root and verify in CI, except the live journald read,
+which is `local_only`; mutating verbs need a root Linux box (like the Windows mutating tests need a
+throwaway Windows VM).
 
 1. **Event log -> journald** (read) - **DONE** (`journald.py`, streaming, verified live on Linux).
 2. **Local users/groups -> pwd/grp + shadow-utils** (read + mutating) - **DONE** (`posix_accounts.py`
@@ -73,12 +74,12 @@ box (like the Windows mutating tests need a throwaway Windows VM).
   numeric id (its identity is the string cursor), so `record_id` and `event_id` are 0. `_PID` and
   other journal fields are not carried.
 - **`PRIORITY` -> `EventLevel`:** 0-2 (emerg/alert/crit) -> CRITICAL; 3 (err) -> ERROR; 4 (warning)
-  -> WARNING; 5-6 (notice/info) -> INFORMATION; 7 (debug) -> VERBOSE.
+  -> WARNING; 5-6 (notice/info) -> INFORMATION; 7 (debug) -> VERBOSE; any other value -> UNKNOWN.
 - **Log-name arg:** `"System"`, `"*"` or an empty string reads the whole journal. Any other name is a
   unit filter, `add_match(_SYSTEMD_UNIT=...)`, with `.service` appended when the name has no dot:
   `get_win_event("sshd")` matches `sshd.service`, `get_win_event("nginx.service")` matches as given.
-- **Dep:** `systemd-python` (or read the journal via `jeepney` is not viable - use python-systemd).
-  Linux-only. **Privilege:** the whole system journal is readable by root and members of `systemd-journal`, `adm` or `wheel` (per journalctl(1)); anyone else reads only their own journal files.
+- **Dep:** `systemd-python`, from the optional `[journald]` extra; reading the journal through
+  `jeepney` is not viable. Linux-only. **Privilege:** the whole system journal is readable by root and members of `systemd-journal`, `adm` or `wheel` (per journalctl(1)); anyone else reads only their own journal files.
 
 ## 2. Local users/groups -> pwd/grp + shadow-utils  `get_local_user` / `get_local_group` + verbs  [DONE]
 
@@ -176,6 +177,9 @@ box (like the Windows mutating tests need a throwaway Windows VM).
   when `at` lies ahead); boot -> `OnBootSec=<seconds>s`; every timer gets `AccuracySec=1s`.
   `every_days` above 1, a logon trigger (a user unit fires when the user manager starts, not at each
   logon), and boot mixed with calendar triggers in one task -> `PlatformUnsupportedError`.
+- **Settings map:** `stop_if_going_on_batteries=True`, any `multiple_instances` but IgnoreNew, and
+  IgnoreNew with a daily trigger -> `PlatformUnsupportedError`; the full table is in
+  [Library & Pipeline](library-usage.md#task-settings).
 - **The gotcha (recorded):** an on-demand oneshot **cannot be "disabled"** on systemd - a mask symlink
   cannot shadow the unit file we wrote in `/etc` (`/etc` outranks `/run`, and a persistent mask
   path-collides). So enable/disable are timer-only and raise a clear error for an on-demand task;
@@ -185,8 +189,8 @@ box (like the Windows mutating tests need a throwaway Windows VM).
   part (it starts at the next boot via timers.target); starting it would run the job at once.
 - **`TaskState` map:** active timer -> READY, and an inactive timer that is enabled (or static) ->
   READY too (an enabled but not yet started boot timer); activating -> QUEUED; an inactive timer
-  that is not enabled, or a failed one -> DISABLED; an on-demand service is RUNNING while executing
-  else READY.
+  that is not enabled, a deactivating or a failed one -> DISABLED; any other state -> UNKNOWN; an
+  on-demand service is RUNNING while executing else READY.
 - **Privilege:** system units need root (like the Windows verbs need admin); user timers are future work.
 
 ## 5. `elevate()` relaunch -> sudo  [DONE]
@@ -245,11 +249,13 @@ box (like the Windows mutating tests need a throwaway Windows VM).
 
 ---
 
-## Not portable (no honest Linux analog) - stay Windows-only
+## Not portable - stay Windows-only
+
+All but the last have no honest Linux analog.
 
 - **Registry** (`get_item_property`, `registry_keys`, the mutating verbs) - Linux config is files,
   not a hive. No port.
-- **CIM / WMI** (`get_cim_instance`) - no WMI on Linux. The classes people actually query (CPU, memory,
+- **CIM / WMI** (`get_cim_instance`, `invoke_cim_method`) - no WMI on Linux. The classes people actually query (CPU, memory,
   disks, net) are already covered by the portable `get_process` / `get_volume` / `get_net_*` commands.
   A general port would be a per-class scavenger hunt across `/proc`, `/sys`, and D-Bus system services;
   not worth faking.
@@ -267,14 +273,17 @@ box (like the Windows mutating tests need a throwaway Windows VM).
   `Exec` line with its own quoting rules), so writing one under the same verb would be a different
   feature behind a familiar name. Both verbs raise `PlatformUnsupportedError` off Windows. (Known
   folders are portable: `get_known_folder` follows .NET's own Linux and macOS rules.)
+- **Restart and shutdown** (`restart_computer`, `stop_computer`) - they run Windows' `shutdown`. Off
+  Windows both raise `PlatformUnsupportedError`; use `sudo shutdown` there.
 
 ## Testing model
 
-| Layer                                                            | Marker                                                | Where it runs                           |
-|------------------------------------------------------------------|-------------------------------------------------------|-----------------------------------------|
-| Pure mapping (priority->level, ActiveState->state, uid handling) | `os_agnostic`                                         | anywhere, including the Windows dev box |
-| Live read (journald / pwd-grp / ListUnits)                       | `os_linux` (+ `local_only` for anything mutating)     | a Linux box or CI ubuntu                |
-| Mutating (start/stop, useradd, register timer)                   | `local_only` + `os_linux`                             | a throwaway root Linux box              |
+| Layer                                                            | Marker                                 | Where it runs                           |
+|------------------------------------------------------------------|----------------------------------------|-----------------------------------------|
+| Pure mapping (priority->level, ActiveState->state, uid handling) | `os_agnostic`                          | anywhere, including the Windows dev box |
+| Live read (pwd-grp / ListUnits)                                  | `os_linux`                             | a Linux box or CI ubuntu                |
+| Live read of the journal                                         | `os_linux` + `local_only`              | a Linux box with the `[journald]` extra |
+| Mutating (start/stop, useradd, register timer)                   | `mutating` + `local_only` + `os_linux` | a throwaway root Linux box              |
 
 Isolate the D-Bus / journald / sudo I/O behind the pure mapping functions so the untested-on-Windows
 surface is as small as possible.

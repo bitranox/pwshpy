@@ -39,10 +39,10 @@ The pwsh oracles compare on locale-invariant bases: a .NET enum's `.ToString()`
 returns the **English** member name regardless of UI culture (`Get-Service`
 `Status.ToString()` is `Running` on German Windows too), or the raw numeric value
 (`Get-WinEvent .Level`).  They never compare a localized display name
-(`LevelDisplayName`, a translated `DisplayName`).  A `local_only` + `os_windows`
-**locale-invariance test** additionally asserts that, on this German box, pwshpy
-still emits English enum values - a regression guard against ever marshaling a
-localized string.
+(`LevelDisplayName`, a translated `DisplayName`).  A Windows-only
+**locale-invariance test** additionally asserts that pwshpy emits English enum
+values whatever the machine's language - a regression guard against ever
+marshaling a localized string.  It proves the most on a non-English Windows.
 
 ## 2. Identity by SID, not by name
 
@@ -62,22 +62,29 @@ locale-independent SIDs:
 
 So every pwshpy subsystem that exposes a security principal (ACLs / `Get-Acl`,
 local accounts / `Get-LocalUser` + `Get-LocalGroup`, the current identity /
-`whoami /user`, an event's `user_id`, a service's log-on account) carries the **SID as the canonical field** and the
-localized readable name (via `LookupAccountSid`) only as a secondary display
-field.  Callers match and filter on the SID - or on a `WellKnownSid` enum keyed
+`whoami /user`, an event's `user_id`, a scheduled task's `user_id`) carries the
+**SID as the canonical field** and, where it has one, the localized readable
+name (via `LookupAccountSid`) only as a secondary display field.  On Linux and
+macOS the same fields hold the decimal uid or gid as a string (`"1000"`), which
+never equals a SID.  `ServiceInfo` does not carry the service's log-on account.
+Callers match and filter on the SID - or on a `WellKnownSid` enum keyed
 by the English name that resolves to the SID - so a script written on English
 Windows runs identically on German Windows:
 
 ```python
-# Portable - works on any locale.
+from pwshpy import WellKnownSid, ps
+
+path = r"C:\ProgramData"
+
+# Works on Windows in any language.
 admins = ps.get_acl(path).where(lambda e: e.trustee_sid == WellKnownSid.ADMINISTRATORS)
 
 # Fragile - matches only on the box's own language.
 admins = ps.get_acl(path).where(lambda e: e.trustee_name == "Administrators")
 ```
 
-`EventLogEntry.user_id` follows this too: it is the raw SID from the event XML (`S-1-5-18`), not a
-resolved name.
+`EventLogEntry.user_id` follows this too: on Windows it is the raw SID from the event XML
+(`S-1-5-18`), on Linux the journal's `_UID` (`0`), not a resolved name.
 
 The same rule holds where a caller NAMES a principal. A scheduled task's
 `TaskPrincipal(user_id=...)` and `LogonTrigger(user_id=...)` take a SID (or a `WellKnownSid` member)

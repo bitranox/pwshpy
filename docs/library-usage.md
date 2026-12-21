@@ -14,7 +14,7 @@ porting a script is close to mechanical.
 
 ## Typed records, not text
 
-Read commands yield Pydantic records, not strings you have to re-parse:
+Read commands return Pydantic records, not strings you have to re-parse:
 
 ```python
 # filter and project with ordinary Python - no lambda required
@@ -36,10 +36,13 @@ addresses = [record.address for record in ps.resolve_dns_name("example.com")]
 
 Records include `ProcessInfo`, `NetConnection`, `NetAdapter`, `NetIpAddress`, `DiskUsage`,
 `SystemUptime`, `DnsRecord`, `ConnectionTest`, `EnvVar`, `FileSystemItem`, `ComputerInfo`,
-`CurrentIdentity`, `WindowsImage`, `ProcessResult` (from `ps.exec`), the portable admin set
-(`ServiceInfo`, `EventLogEntry`, `ScheduledTaskInfo`, `LocalUser`, `LocalGroup`, `AclEntry`,
-`Credential`) and the Windows set (`RegistryValue`, `RegistryKey`, `CimInstance`, `CimMethodResult`, `Hotfix`,
-`WindowsUpdate`, `ShortcutInfo`, ...). They serialize to JSON directly (`record.to_dict()`), and enum fields carry
+`CurrentIdentity`, `WindowsImage`, `ProcessResult` (from `ps.exec`), `WebResponse` (from
+`ps.invoke_web_request`), `PackedScript` (from `ps.pack_script`, which takes a `PackOptions`), the
+portable admin set (`ServiceInfo`, `EventLogEntry`, `ScheduledTaskInfo`, `LocalUser`, `LocalGroup`,
+`AclEntry`, `Credential`), the Windows set (`RegistryValue`, `RegistryKey`, `CimInstance`,
+`CimMethodResult`, `Hotfix`, `WindowsUpdate` with its `UpdateCategory`, `ShortcutInfo`) and the .NET
+set (`PSInvocationResult`, `PSObjectRecord`, `CommandInfo` with its `CommandParameter`). Every record
+derives from `PSRecord`. They serialize to JSON directly (`record.to_dict()`), and enum fields carry
 canonical values regardless of the host locale. `to_dict()` writes a mapping key holding a byte
 that is not valid UTF-8 (in an open property bag such as `CimInstance.properties`, decoded with
 `surrogateescape`) as one U+FFFD per such byte, keeping a key that then collides with another as
@@ -72,28 +75,32 @@ Every other name matches `Get-Process`'s `ProcessName` (psutil's `.exe` is strip
 
 ## The pipeline
 
-Every read command returns a lazy `Pipeline`:
+A read command that lists things returns a lazy `Pipeline`. One that answers about a single thing
+returns the value itself: `get_item`, `get_content`, `test_path`, `get_uptime`, `get_computer_info`,
+`get_current_identity`, `get_known_folder`, `get_shortcut`, `get_credential`, `test_connection` and
+`get_command`.
 
-| Operator                             | Kind      | What it does                                                                             |
-|--------------------------------------|-----------|------------------------------------------------------------------------------------------|
-| `.where(pred)`                       | streaming | keep matching records                                                                    |
-| `.select(fn)`                        | streaming | project each record                                                                      |
-| `.take(n)`                           | streaming | first `n` records                                                                        |
-| `.first(pred=None, *, default=None)` | terminal  | first match, else `default`; **stops early**                                             |
-| `.sort_by(key, *, reverse=False)`    | buffering | a new, sorted `Pipeline` that chains on; **buffers every item** (sorting needs them all) |
-| `.to_list()`                         | terminal  | the whole thing as a list; **pulls the entire source**                                   |
+| Operator                             | Kind      | What it does                                                                          |
+|--------------------------------------|-----------|---------------------------------------------------------------------------------------|
+| `.where(pred)`                       | streaming | keep matching records                                                                 |
+| `.select(fn)`                        | streaming | project each record                                                                   |
+| `.take(n)`                           | streaming | first `n` records                                                                     |
+| `.first(pred=None, *, default=None)` | terminal  | first match, else `default`; **stops early**                                          |
+| `.sort_by(key, *, reverse=False)`    | buffering | a new, sorted `Pipeline` that chains on; **reads and buffers every item at the call** |
+| `.to_list()`                         | terminal  | the whole thing as a list; **pulls the entire source**                                |
 
 ## Memory model (read this once)
 
-Nothing is read from the source until a terminal operator pulls it, and the operators split by
-memory cost:
+Nothing is read from the source until a terminal operator or `sort_by()` pulls it, and the operators
+split by memory cost:
 
 - **Streaming, O(1) extra memory:** `where` / `select` / `take` pull one item at a time; `first`
   pulls until the first match and then stops. `ps.get_win_event("System").where(is_error).take(10)`
-  touches at most a handful of events no matter how large the log.
+  stops at the tenth match and holds one event at a time however large the log; when fewer than ten
+  match, it reads the log to its end.
 - **Iterating terminal, O(1):** `for x in pipeline` consumes one item at a time.
-- **Materializing, O(n):** `to_list()` pulls the entire source into a list, and `sort_by()` must
-  buffer every item before its new pipeline yields the first one (it still chains, so
+- **Materializing, O(n):** `to_list()` pulls the entire source into a list, and `sort_by()` reads and
+  sorts every item when it is called, not when its new pipeline is iterated (it still chains, so
   `.sort_by(key).take(5)` is valid, but the sort has read everything by then). On an unbounded
   source (millions of event-log rows, a giant directory tree) these hold everything in memory at
   once.
@@ -130,8 +137,8 @@ exported from `pwshpy`, that refuse unknown keys:
   user is logged on, with no stored password), and no `user_id` as `InteractiveToken`.
 - `triggers` - a sequence of `OnceTrigger(at=...)`, `DailyTrigger(at=..., every_days=1)`
   (1 to 365), `BootTrigger(delay=timedelta(0))` and `LogonTrigger(user_id=None)`; a task fires on
-  any of them. Every `at` must be timezone-aware; a naive datetime is refused. `delay` counts whole
-  seconds. An empty sequence means the task runs only on demand (`ps.start_scheduled_task`).
+  any of them (`TaskTrigger` is the union type of the four). Every `at` must be timezone-aware; a
+  naive datetime is refused. `delay` counts whole seconds; a fraction is dropped. An empty sequence means the task runs only on demand (`ps.start_scheduled_task`).
 - `settings` - a `TaskSettings` for batteries, the time limit, overlapping runs, hard terminate and
   starts on demand; None (the default) keeps every OS default. See [Task settings](#task-settings).
 
@@ -151,7 +158,7 @@ cet = timezone(timedelta(hours=1))
 
 # Windows: SYSTEM, elevated, every night at 03:00 +01:00 and five minutes after each boot
 ps.register_scheduled_task(
-    "\\Maintenance\\NightlyBackup",
+    "\\NightlyBackup",
     program="C:\\Tools\\backup.exe",
     arguments="/full",
     principal=TaskPrincipal.system(),
@@ -200,7 +207,7 @@ How each input maps, and what each OS refuses before touching the scheduler:
 
 | Input                                  | Windows (Task Scheduler)                                                          | Linux (systemd)                                                                                |
 |----------------------------------------|-----------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------|
-| `task_path`                            | `\Folder\Name` (`\Name` at the root)                                              | the unit base name; any folder and a `.timer` / `.service` suffix are dropped                  |
+| `task_path`                            | `\Folder\Name` (`\Name` at the root); the folder must exist, it is not created    | the unit base name; any folder and a `.timer` / `.service` suffix are dropped                  |
 | no principal                           | the interactive caller (`InteractiveToken`: runs while that user is logged on)    | root (a system unit with no `User=`)                                                           |
 | SYSTEM (`S-1-5-18`)                    | SYSTEM, `ServiceAccount`                                                          | root                                                                                           |
 | decimal uid                            | `PlatformUnsupportedError`                                                        | `User=<uid>`                                                                                   |
@@ -252,7 +259,9 @@ all. A unit registered by pwshpy 1.5 or earlier carries no key and is refused th
 such a task over, remove its `.service` / `.timer` files under `/etc/systemd/system` by hand
 (`systemctl disable --now` the timer first), or add `X-PwshPy=` to their `[Unit]` section.
 `ps.enable_scheduled_task` on a boot timer also only enables it, because systemd runs a started boot
-timer at once when its offset has already passed.
+timer at once when its offset has already passed. On Linux `ps.enable_scheduled_task` and
+`ps.disable_scheduled_task` need a timer with an `[Install]` section: for a task registered without
+triggers, which has no `.timer`, they raise `NativeCallError`.
 
 `register_scheduled_task` returns the task read back as a `ScheduledTaskInfo`, the same record
 `ps.get_scheduled_task()` yields. Its principal and run-information fields (its `settings` are
@@ -295,7 +304,7 @@ from datetime import timedelta
 from pwshpy import TaskMultipleInstances, TaskPrincipal, TaskSettings, ps
 
 task = ps.register_scheduled_task(
-    "\\Maintenance\\Repair",
+    "\\Repair",
     program="C:\\Tools\\repair.exe",
     principal=TaskPrincipal.system(),  # SYSTEM, elevated
     settings=TaskSettings(
@@ -307,7 +316,7 @@ task = ps.register_scheduled_task(
         allow_demand_start=True,  # ps.start_scheduled_task may start it
     ),
 )
-ps.start_scheduled_task("\\Maintenance\\Repair")
+ps.start_scheduled_task("\\Repair")
 print(task.settings)  # the settings as the scheduler reads them back
 ```
 
@@ -406,7 +415,7 @@ checking that a cleanup really deleted one:
 from pwshpy import NativeCallError, ps
 
 try:
-    leftover = ps.get_scheduled_task("\\Maintenance\\", strict=True).first(lambda t: t.task_name == "Old")
+    leftover = ps.get_scheduled_task(strict=True).first(lambda t: t.task_name == "Old")
 except NativeCallError as exc:
     print(f"cannot tell whether the task is gone: {exc}")
 else:
@@ -414,7 +423,8 @@ else:
 ```
 
 The pipeline is lazy, so the error is raised when iteration reaches the unreadable item: records
-before it have already been yielded. Systemd timers that are not-found or masked (and stopped),
+before it have already been yielded. On Windows a `folder_path` that does not exist raises
+`NativeCallError` with and without `strict`, unless you pass a `task_name` (below). Systemd timers that are not-found or masked (and stopped),
 aliases and templates are no tasks in either mode, while a running one is still listed; a single field that cannot be read (a run time, a principal)
 falls back to its documented default and the task stays listed.
 
@@ -535,7 +545,7 @@ What each refusal raises, all before anything is written unless noted:
   environment reference (`%SystemRoot%\notepad.exe`); `arguments` is a bare `str`; a value Windows
   would silently cut, wrap or rename (`target` or the absolute `path` over 259 characters, the joined
   arguments over 32767, `description`, `working_directory` or `icon` over 260); NUL, CR or LF in any
-  value; a `path` not ending in `.lnk`; or a `run_as_administrator` that is not a bool.
+  value; an `icon_index` that is not a signed 32-bit integer; a `path` not ending in `.lnk`; or a `run_as_administrator` that is not a bool.
 - `NativeCallError`: `path` exists and `force` is False, or the shell failed (a missing directory, a
   target whose environment reference expands past 259 characters, which Windows refuses with E_FAIL
   0x80004005 while writing nothing; the expansion depends on the host, so pwshpy cannot check it
@@ -611,7 +621,9 @@ for vol in ps.get_cim_instance("Win32_EncryptableVolume", namespace=BL):
 
 ## Deadlines and long waits
 
-Calls that can wait take a `timeout` in seconds. What running out of it raises depends on the call:
+Calls that can wait take a `timeout` in seconds. For `exec` and `get_windows_update` it must be above 0
+and at most 2147483 (about 24 days); any other value raises `ValueError`. What running out of it raises
+depends on the call:
 
 - `OperationTimeoutError` (its `.timeout` holds the limit; CLI exit 110): `exec`, `start_service`,
   `stop_service`, `restart_service`, `get_windows_update`, `wait_process`, `resolve_dns_name`,
@@ -648,7 +660,8 @@ except NativeCallError as exc:
 
 - **Services:** `start_service`, `stop_service` and `restart_service` wait until the service settles
   (default 30 s) and raise `OperationTimeoutError` after the control was issued, on Windows and
-  Linux alike. On Linux a start or restart whose unit settles in systemd's `failed` state raises
+  Linux alike. On Windows `restart_service` gives the stop and the start a full `timeout` each, so it
+  can take twice as long, and a stop that times out leaves the start unsent. On Linux a start or restart whose unit settles in systemd's `failed` state raises
   `NativeCallError` naming the unit's `Result` (`exit-code`, `signal`, `timeout`, ...); a
   `Type=oneshot` unit that ran and ended inactive has succeeded and reads `Stopped`. `stop_service(name, wait=False)` issues the stop and returns the state right after
   it, typically `StopPending`, for a service that takes long to stop. On Windows a start that meets
@@ -693,7 +706,11 @@ The other timeouts exit 1: `pwshpy run`, `pwshpy cmdlet` and the module shortcut
 
 ## Errors
 
-Every failure across both backends raises a subclass of `PwshPyError`, all exported from `pwshpy`:
+A failure of either backend raises a subclass of `PwshPyError`, all exported from `pwshpy`. A wrong
+argument can raise a standard exception instead: `ValueError` for a value out of range (a `timeout`, an
+image `index` below 1, a folder name `get_known_folder` does not know), `pydantic.ValidationError` (a
+`ValueError` too) for a `TaskPrincipal`, trigger or `TaskSettings` that breaks its rules, and `TypeError`
+for a `json_body` that cannot be written as JSON.
 
 - `NativeCallError` - a wrapped native/OS failure, a `strict=True` listing that cannot read an item,
   or `ProcessResult.check()` on a nonzero exit. `.hresult` holds the failure's unsigned 32-bit
@@ -721,9 +738,6 @@ Every failure across both backends raises a subclass of `PwshPyError`, all expor
     such as a 304's, gives None, where `Invoke-RestMethod` returns the body text). `download_file`
     always raises for one. A redirect to a scheme other than `http`/`https` raises before anything
     connects to it, whatever `skip_http_error_check` says.
-  - `ElevationDirectoryError` (not a `NativeCallError`) - on Windows, before any prompt: `ps.elevate()` was
-    called from, or given, a directory on a `net use` drive, or it would relaunch a script on such a drive
-    while `EnableLinkedConnections` is not set. The message names the UNC path.
   - `ElevationDeclinedError` - the UAC prompt or sudo's password was refused by `ps.elevate()`,
     or sudo granted root but cached no credential for the command (sudoers `timestamp_timeout=0`):
     on POSIX `ps.elevate()` asks once with `sudo -v`, checks with `sudo -n -v` and runs the command
@@ -731,6 +745,9 @@ Every failure across both backends raises a subclass of `PwshPyError`, all expor
     without a password (a `NOPASSWD` rule) is asked nothing: `ps.elevate()` first asks `sudo -n` to
     run that interpreter and, when it may, runs the command under `sudo -n` straight away (an
     explicit `executable=` other than the current interpreter is not probed).
+- `ElevationDirectoryError` - on Windows, before any prompt: `ps.elevate()` was called from, or given, a
+  directory on a `net use` drive, or it would relaunch a script on such a drive while
+  `EnableLinkedConnections` is not set. The message names the UNC path.
 - `ElevationRequiredError` - `ps.require_elevation()` in a process that is not elevated.
 - `PowerShellError` - a .NET error record.
 - `FeatureUnavailableError` - a .NET call without the `[full]` extra.

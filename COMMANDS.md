@@ -4,8 +4,9 @@ A translation table for rewriting existing `.ps1` scripts. Find the PowerShell c
 read across to its pwshpy equivalent. Two target columns, kept **separate**:
 
 - **Python (API)** - `from pwshpy import ps` then call the method. This is the full surface.
-- **CLI** - the `pwshpy` command, for shell scripts / one-liners. A subset of the API (read + mutating
-  native verbs). Cells marked *library only* have no CLI - use the Python API.
+- **CLI** - the `pwshpy` command, for shell scripts / one-liners. It covers most of the API; cells
+  marked *library only* have no CLI - use the Python API. Its global options (`--elevate`,
+  `--profile`, `--set`, `--env-file`, `--traceback`) go before the command name.
 
 Each section notes portability: **portable** (Linux/macOS/Windows), **Windows** (win32/wmi), or
 **.NET** (needs the `[full]` extra + the .NET 10 runtime / PowerShell 7.6).
@@ -17,23 +18,25 @@ native read commands return typed records through the lazy pipeline (`.where` / 
 
 ## Processes & system  *(portable)*
 
-| PowerShell                                                          | pwshpy - Python (API)                                                                                  | pwshpy - CLI                                                                    |
-|---------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|
-| `Get-Process`                                                       | `ps.get_process()`                                                                                     | `pwshpy get_process`                                                            |
-| `Get-Uptime`                                                        | `ps.get_uptime()`                                                                                      | `pwshpy get_uptime`                                                             |
-| `Get-ChildItem Env:` / `$env:X`                                     | `ps.environment()`                                                                                     | `pwshpy env`                                                                    |
-| `Get-ComputerInfo`                                                  | `ps.get_computer_info()`                                                                               | `pwshpy get_computer_info`                                                      |
-| `whoami /user`                                                      | `ps.get_current_identity()`                                                                            | `pwshpy get_current_identity`                                                   |
-| `Get-Hotfix`                                                        | `ps.get_hotfix()`  *(Windows)*                                                                         | `pwshpy get_hotfix`                                                             |
-| `Get-WindowsImage -ImagePath P [-Index N]`                          | `ps.get_windows_image("P", index=None)`                                                                | `pwshpy get_windows_image P [--index N]`                                        |
-| `IUpdateSearcher.Search(C)` / `Get-WindowsUpdate` (PSWindowsUpdate) | `ps.get_windows_update(criteria=C, timeout=300.0)`  *(Windows, read-only)*                             | `pwshpy get_windows_update [--criteria C] [--timeout S]`                        |
-| `Stop-Process -Id N`                                                | `ps.stop_process(N, force=False)`  *(mutating)*                                                        | `pwshpy stop_process N [-f]`                                                    |
-| `Wait-Process -Id N`                                                | `ps.wait_process(N, timeout=None)`                                                                     | `pwshpy wait_process N`                                                         |
-| `Restart-Computer` / `Stop-Computer`                                | `ps.restart_computer(delay_seconds=0)` / `ps.stop_computer(delay_seconds=0)`  *(Windows, destructive)* | `pwshpy restart_computer [--delay N] --yes` / `stop_computer [--delay N] --yes` |
+| PowerShell                                                          | pwshpy - Python (API)                                                                                                          | pwshpy - CLI                                                                    |
+|---------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|
+| `Get-Process`                                                       | `ps.get_process()`                                                                                                             | `pwshpy get_process`                                                            |
+| `Get-Uptime`                                                        | `ps.get_uptime()`                                                                                                              | `pwshpy get_uptime`                                                             |
+| `Get-ChildItem Env:` / `$env:X`                                     | `ps.environment()`                                                                                                             | `pwshpy env`                                                                    |
+| `Get-ComputerInfo`                                                  | `ps.get_computer_info()`                                                                                                       | `pwshpy get_computer_info`                                                      |
+| `whoami /user`                                                      | `ps.get_current_identity()`                                                                                                    | `pwshpy get_current_identity`                                                   |
+| `Get-Hotfix`                                                        | `ps.get_hotfix()`  *(Windows)*                                                                                                 | `pwshpy get_hotfix`                                                             |
+| `Get-WindowsImage -ImagePath P [-Index N]`                          | `ps.get_windows_image("P", index=None)`                                                                                        | `pwshpy get_windows_image P [--index N]`                                        |
+| `IUpdateSearcher.Search(C)` / `Get-WindowsUpdate` (PSWindowsUpdate) | `ps.get_windows_update(criteria=C, timeout=300.0)`  *(Windows, read-only)*                                                     | `pwshpy get_windows_update [--criteria C] [--timeout S]`                        |
+| `Stop-Process -Id N`                                                | `ps.stop_process(N, force=False)`  *(mutating)*                                                                                | `pwshpy stop_process N [-f]`                                                    |
+| `Wait-Process -Id N`                                                | `ps.wait_process(N, timeout=None)`                                                                                             | `pwshpy wait_process N`                                                         |
+| `Restart-Computer` / `Stop-Computer`                                | `ps.restart_computer(delay_seconds=0, force=True)` / `ps.stop_computer(delay_seconds=0, force=True)`  *(Windows, destructive)* | `pwshpy restart_computer [--delay N] --yes` / `stop_computer [--delay N] --yes` |
 
 Filtering: in Python use `.where(predicate)` (or a plain `for`/`if`); on the CLI pipe `--jsonl` to `jq`.
 `Get-EventLog` (the classic API) is covered by `ps.get_win_event` (Get-WinEvent). The CLI's
 `restart_computer` / `stop_computer` act only with `--yes`, so a mistyped command never reboots.
+Both close open applications without warning, so unsaved work is lost; `force=False` in the library
+leaves that out (`shutdown` without `/f`), the CLI has no switch for it.
 `get_current_identity` reads the process token (the SID, integrity level and elevation flag) on Windows
 and the effective uid on POSIX, never `USERNAME`, which names the computer account inside a SYSTEM task.
 `get_windows_image` with an index the file does not hold raises `NativeCallError` (the CLI exits
@@ -58,6 +61,10 @@ re-imports it.
 | `Get-NetAdapter`                             | `ps.get_net_adapter()`                           | `pwshpy get_net_adapter`                        |
 | `Get-NetIPAddress`                           | `ps.get_net_ip_address()`                        | `pwshpy get_net_ip_address`                     |
 | `Get-NetUDPEndpoint`                         | `ps.get_net_udp_endpoint()`                      | `pwshpy get_net_udp_endpoint`                   |
+
+`test_connection` is a TCP connect (port 443 by default), not a ping. A target it cannot reach is an
+answer, not a failure: the call returns `reachable=False` and the CLI exits 0, so a script reads the
+`reachable` field.
 
 `get_net_tcp_connection` lists TCP sockets only (IPv4 and IPv6), like `Get-NetTCPConnection`; UDP
 sockets come from `get_net_udp_endpoint`.
@@ -98,6 +105,11 @@ Returns typed `FileSystemItem` records (path/name/is_directory/size/modified); b
 | `Remove-ItemProperty -Path K -Name N`               | `ps.remove_item_property("K", "N")`                           | `pwshpy remove_item_property K N`              |
 | `New-Item -Path K`  (a key)                         | `ps.new_registry_key("K")`                                    | `pwshpy new_registry_key K`                    |
 | `Remove-Item -Path K -Recurse`                      | `ps.remove_registry_key("K", recursive=True)`                 | `pwshpy remove_registry_key K --recursive`     |
+
+`set_item_property` on the CLI reads `V` by `--type`: `REG_SZ` (the default) and `REG_EXPAND_SZ` take
+the text as it is, `REG_DWORD` and `REG_QWORD` a decimal integer (`16`, not `0x10`), `REG_MULTI_SZ` a
+list separated by `;`. Every other type, `REG_BINARY` included, holds bytes, which the CLI cannot
+write: text for one of them is refused with an error.
 
 ## Services  *(portable: read + mutation)*
 
@@ -156,7 +168,9 @@ their own journal files. Clearing the log is Windows-only.
 `invoke_cim_method` calls only the read-only methods pwshpy lists (BitLocker's `GetConversionStatus`,
 `GetLockStatus`, `GetKeyProtectors`, `GetKeyProtectorType`, ...; `Win32_Tpm`'s `IsReady`, `IsOwned`,
 `IsActivated`, `IsEnabled`, `GetDictionaryAttackParameters`, ...; the full list is in
-[docs/library-usage.md](docs/library-usage.md#read-only-cim-methods-invoke_cim_method)); any other method
+[docs/library-usage.md](docs/library-usage.md#read-only-cim-methods-invoke_cim_method)). These classes
+are not in the default namespace `root/cimv2`: pass `root/cimv2/Security/MicrosoftVolumeEncryption` for
+BitLocker and `root/cimv2/Security/MicrosoftTpm` for `Win32_Tpm`. Any other method
 raises `CimMethodNotAllowedError` before WMI is contacted. A method's non-zero `ReturnValue` comes back as
 the record's `return_value`, not as an exception.
 
@@ -168,8 +182,9 @@ not-yet-started ones included (`task_name` is the unit base name, `task_path` is
 `User=` for a uid principal) and, when triggers are given, a `.timer` that starts it, so a task
 without triggers runs only on demand; `run`/`stop` start/stop the service; `enable`/`disable`
 arm/disarm a task's `.timer` and raise a clear error for an on-demand task (systemd cannot disable
-a static oneshot). A principal is a SID on Windows and a decimal uid on Linux, never an account
-name. Logon triggers, `every_days` above 1 and a logon type are Windows-only, and with no principal
+a static oneshot). A principal is a SID on Windows and a decimal uid on Linux (where the SYSTEM SID
+`S-1-5-18` also works and means root), never an account name. On Windows the task's folder must
+already exist; pwshpy does not create it. Logon triggers, `every_days` above 1 and a logon type are Windows-only, and with no principal
 a task runs as the interactive caller on Windows but as root on Linux; the full mapping is in
 [Library & Pipeline](docs/library-usage.md#scheduled-tasks-principal-run-level-and-triggers).
 Linux refuses the task settings systemd has no analog for (stopping a run on battery, any
@@ -177,14 +192,15 @@ multiple-instances policy but IgnoreNew, IgnoreNew with a daily trigger); see
 [Task settings](docs/library-usage.md#task-settings).
 Mutation needs admin (Windows) / root (Linux, system units). A listing skips, with a logged
 WARNING, a folder, task or unit the caller cannot read; `strict=True` (CLI `--strict`) raises
-`NativeCallError` naming it instead, for when "not listed" must mean "does not exist".
+`NativeCallError` naming it instead, for when "not listed" must mean "does not exist"; access denied
+raises its subclass `NativeAccessDeniedError` (CLI exit 13, 5 on Windows).
 
 | PowerShell                                                                                              | pwshpy - Python (API)                                                                | pwshpy - CLI                                                      |
 |---------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------|-------------------------------------------------------------------|
 | `Get-ScheduledTask`                                                                                     | `ps.get_scheduled_task(folder_path="\\")`                                            | `pwshpy get_scheduled_task`                                       |
 | `Get-ScheduledTask -TaskName T -TaskPath F`                                                             | `ps.get_scheduled_task("F", task_name="T")`                                          | `pwshpy get_scheduled_task --task-name T [--folder F]`            |
 | *(fail on an unreadable task, never skip it)*                                                           | `ps.get_scheduled_task(strict=True)`                                                 | `pwshpy get_scheduled_task --strict`                              |
-| `Register-ScheduledTask -TaskName T -Action (New-ScheduledTaskAction -Execute P -Argument A)`           | `ps.register_scheduled_task("\\T", program="P", arguments="A", description="D")`     | `pwshpy register_scheduled_task \T --program P --arguments A`     |
+| `Register-ScheduledTask -TaskName T -Action (New-ScheduledTaskAction -Execute P -Argument A)`           | `ps.register_scheduled_task("\\T", program="P", arguments="A", description="D")`     | `pwshpy register_scheduled_task '\T' --program P --arguments A`   |
 | `Register-ScheduledTask ... -Principal (New-ScheduledTaskPrincipal -UserId S-1-5-18 -RunLevel Highest)` | `principal=TaskPrincipal.system()`                                                   | `--run-as local_system --run-level highest`                       |
 | `New-ScheduledTaskPrincipal -UserId SID -LogonType S4U`                                                 | `principal=TaskPrincipal(user_id="SID", logon_type=TaskLogonType.S4U)`               | `--run-as SID --logon-type s4u`                                   |
 | `Register-ScheduledTask ... -Trigger (New-ScheduledTaskTrigger -Once -At T)`                            | `triggers=[OnceTrigger(at=T)]`                                                       | `--at T`                                                          |
@@ -198,11 +214,11 @@ WARNING, a folder, task or unit the caller cannot read; `strict=True` (CLI `--st
 | `New-ScheduledTaskSettingsSet -DisallowHardTerminate`                                                   | `TaskSettings(allow_hard_terminate=False)`                                           | `--disallow-hard-terminate`                                       |
 | `New-ScheduledTaskSettingsSet -DisallowDemandStart`                                                     | `TaskSettings(allow_demand_start=False)`                                             | `--disallow-demand-start`                                         |
 | `Get-ScheduledTaskInfo T` (`LastRunTime` / `LastTaskResult` / `NextRunTime`)                            | `task.last_run_time` / `task.last_task_result` / `task.next_run_time`                | `pwshpy get_scheduled_task --jsonl`                               |
-| `Unregister-ScheduledTask -TaskName T`                                                                  | `ps.unregister_scheduled_task("\\T")`                                                | `pwshpy unregister_scheduled_task \T`                             |
-| `Enable-ScheduledTask -TaskName T`                                                                      | `ps.enable_scheduled_task("\\T")`                                                    | `pwshpy enable_scheduled_task \T`                                 |
-| `Disable-ScheduledTask -TaskName T`                                                                     | `ps.disable_scheduled_task("\\T")`                                                   | `pwshpy disable_scheduled_task \T`                                |
-| `Start-ScheduledTask -TaskName T`                                                                       | `ps.start_scheduled_task("\\T")`                                                     | `pwshpy start_scheduled_task \T`                                  |
-| `Stop-ScheduledTask -TaskName T`                                                                        | `ps.stop_scheduled_task("\\T")`                                                      | `pwshpy stop_scheduled_task \T`                                   |
+| `Unregister-ScheduledTask -TaskName T`                                                                  | `ps.unregister_scheduled_task("\\T")`                                                | `pwshpy unregister_scheduled_task '\T'`                           |
+| `Enable-ScheduledTask -TaskName T`                                                                      | `ps.enable_scheduled_task("\\T")`                                                    | `pwshpy enable_scheduled_task '\T'`                               |
+| `Disable-ScheduledTask -TaskName T`                                                                     | `ps.disable_scheduled_task("\\T")`                                                   | `pwshpy disable_scheduled_task '\T'`                              |
+| `Start-ScheduledTask -TaskName T`                                                                       | `ps.start_scheduled_task("\\T")`                                                     | `pwshpy start_scheduled_task '\T'`                                |
+| `Stop-ScheduledTask -TaskName T`                                                                        | `ps.stop_scheduled_task("\\T")`                                                      | `pwshpy stop_scheduled_task '\T'`                                 |
 
 ## Local accounts  *(portable: read + mutation)*
 
@@ -418,7 +434,10 @@ anything connects to it.
 
 `ps.cmdlet` binds every parameter as data (never string-interpolated) and returns a
 `PSInvocationResult` with all six streams (`.output` / `.errors` / `.warnings` / `.verbose` /
-`.debug` / `.information`).
+`.debug` / `.information`). It does not raise on a cmdlet's non-terminating errors, unlike `ps.run`:
+check `.had_errors` and `.errors`. The CLI prints only the output and exits 0 in that case; pass
+`--streams` to see the errors. On the CLI, `-p` binds every value as a string; for a switch or a typed
+parameter use `run`.
 
 ## Module cmdlets: ActiveDirectory / Exchange / Azure  *(.NET - needs `[full]` + the module)*
 
@@ -471,7 +490,7 @@ These have **no purpose-built typed native command** in pwshpy yet:
   installed.
 
 **You are not blocked, though.** With the `[full]` extra, **every one of these runs at full
-fidelity through .NET** - `ps.cmdlet("Get-NetAdapter")` or `ps.run("Get-ADUser -Filter *")` - you
+fidelity through .NET** - `ps.cmdlet("Get-NetRoute")` or `ps.run("Get-ADUser -Filter *")` - you
 just get a generic `PSObjectRecord` back instead of a purpose-built typed record.
 
 Want a **native, typed** native command for one of these (fast, no .NET, first-class records)?
@@ -490,4 +509,5 @@ A few things have no cmdlet to translate *from* - they are pwshpy's own:
   `$LASTEXITCODE` in a pipeline).
 - **`ps.elevate()`** returning the elevated child's exit code, and `ps.is_elevated()` working
   cross-platform.
-- **Errors as one exception tree** (`PwshPyError`) - no terminating-vs-non-terminating trap.
+- **Errors as one exception tree** (`PwshPyError`) - a failed native call always raises, with no
+  terminating-vs-non-terminating trap.

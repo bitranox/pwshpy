@@ -2038,8 +2038,10 @@ function Get-PwshPyWindowsTreeDistrust {
     # Windows half of Get-PwshPyPythonTreeDistrust: every entry below $Path judged with the rights of
     # its kind, as Get-PwshPyLeafDistrust judges one, a link (symlink or junction) as the link object it
     # is (Get-PwshPyLinkDistrust) and never followed: its target inside the directory is judged where
-    # it lies, and one outside it, or on a share, is refused (Get-PwshPyTreeLinkDistrust). uv's lock file inherits the directory's ACL here (measured with uv 0.13), so unlike POSIX
-    # no entry is exempt. The trusted SIDs are asked for once, and a verdict is kept per distinct owner
+    # it lies, and one outside it, or on a share, is refused (Get-PwshPyTreeLinkDistrust). Any other
+    # reparse point (a OneDrive file or folder, a deduplicated file) is judged and entered as what it is.
+    # uv's lock file inherits the directory's ACL here (measured with uv 0.13), so unlike POSIX no entry
+    # is exempt. The trusted SIDs are asked for once, and a verdict is kept per distinct owner
     # and DACL (their SDDL) and kind: the entries of an install share a few, so most are judged by a
     # lookup (measured on a Windows 11 test VM, five installs: see Get-PwshPyPythonTreeDistrust).
     $trusted = Get-PwshPyTrustedSid
@@ -2059,7 +2061,7 @@ function Get-PwshPyWindowsTreeDistrust {
         }
         foreach ($child in $children) {
             $shown = ConvertFrom-PwshPyLongPath -Path $child.FullName
-            if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -and [string]$child.LinkType -in @('SymbolicLink', 'Junction')) {
                 # As Get-PwshPyLinkDistrust judges a link, read through the extended form.
                 try {
                     $security = Get-Acl -LiteralPath $child.FullName

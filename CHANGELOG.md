@@ -58,6 +58,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   runner's process now loads built-in modules only. The installer runs in Windows PowerShell 5.1,
   takes every built-in command from Windows' own module folder and loads no module from a folder the
   caller or the registry names. The packed script still gets the module path of its caller.
+- Packed `.ps1` runner, elevated on Windows: a file or folder a sync client such as OneDrive keeps, or
+  a deduplicated file, was judged as a link, in uv's managed Python directory, uv's cache and the pack
+  cache. So one another account may write but not delete was accepted, and in the managed Python
+  directory and the pack cache nothing below such a folder was judged: a `.pth` file there ran
+  elevated. Each is now judged as the file or folder it is. 1.22.0 has this too.
 - Packed `.ps1` runner, elevated on Windows: the caller's variables could decide where uv itself comes
   from. uv's installer got all of them, `UV_DOWNLOAD_URL`, `INSTALLER_DOWNLOAD_URL` and the proxy ones
   included, because an elevated run dropped its list only after uv was installed. Now it gets none of

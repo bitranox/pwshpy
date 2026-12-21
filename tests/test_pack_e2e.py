@@ -21,6 +21,7 @@ and the uv-absent test (it blanks ``PATH``/``HOME``, which can break process cre
 from __future__ import annotations
 
 import atexit
+import contextlib
 import ctypes
 import functools
 import http.server
@@ -35,9 +36,9 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from pathlib import Path
-from typing import IO, ClassVar, NamedTuple, cast
+from typing import IO, Any, ClassVar, NamedTuple, cast
 
 import pytest
 from elevation_doubles import (
@@ -5376,6 +5377,93 @@ def test_an_elevated_run_refuses_a_link_below_the_managed_python_dir_leading_out
     assert _PYTHON_DIR_REFUSED in result.stderr and named in result.stderr, result.stderr
     if where == "share-file":
         assert _NETWORK_PATH in result.stderr, result.stderr
+
+
+class _SyncRegistration(ctypes.Structure):
+    """CF_SYNC_REGISTRATION, by which a program names itself the provider of a cloud folder."""
+
+    _fields_ = (
+        ("size", ctypes.c_uint32),
+        ("name", ctypes.c_wchar_p),
+        ("version", ctypes.c_wchar_p),
+        ("identity", ctypes.c_void_p),
+        ("identity_length", ctypes.c_uint32),
+        ("file_identity", ctypes.c_void_p),
+        ("file_identity_length", ctypes.c_uint32),
+        ("provider", ctypes.c_ubyte * 16),
+    )
+
+
+@contextlib.contextmanager
+def _cloud_folder(root: Path, *entries: Path) -> Generator[None, None, None]:
+    """``entries`` below ``root`` made what OneDrive makes of a synced file or folder (a placeholder with
+    its content on disk), through Windows' own Cloud Files API; or a skip where it is missing."""
+    if sys.platform != "win32":
+        pytest.skip("needs Windows' Cloud Files API")
+    try:
+        api = ctypes.WinDLL("cldapi")
+    except OSError as exc:
+        pytest.skip(f"no Cloud Files API: {exc}")
+    registration = _SyncRegistration(name="pwshpy-test", version="1")
+    registration.size = ctypes.sizeof(registration)
+    registration.provider[0] = 1
+    # CF_SYNC_POLICIES: full hydration, always-full population, the defaults for the rest.
+    policies = (ctypes.c_uint32 * 6)(24, 2, 3, 0, 0, 0)
+    registered = api.CfRegisterSyncRoot(
+        ctypes.c_wchar_p(str(root)), ctypes.byref(registration), ctypes.byref(policies), 0
+    )
+    if registered != 0:
+        pytest.skip(f"the Cloud Files API refuses {root}: 0x{registered & 0xFFFFFFFF:08x}")
+    try:
+        kernel = cast("Any", ctypes.WinDLL("kernel32", use_last_error=True))
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        for entry in entries:
+            handle = ctypes.c_void_p(
+                kernel.CreateFileW(ctypes.c_wchar_p(str(entry)), 0x40000000, 7, None, 3, 0x02200000, None)
+            )
+            assert handle.value not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()
+            converted = api.CfConvertToPlaceholder(handle, b"id", 2, 1, None, None)
+            kernel.CloseHandle(handle)
+            assert converted == 0, f"{entry}: 0x{converted & 0xFFFFFFFF:08x}"
+        yield
+    finally:
+        api.CfUnregisterSyncRoot(ctypes.c_wchar_p(str(root)))
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("opened", ["clean-control", "file", "folder", "file-in-folder"])
+def test_an_elevated_run_judges_a_synced_entry_below_the_managed_python_dir_as_what_it_is(
+    tmp_path: Path, opened: str
+) -> None:
+    """A file or folder OneDrive keeps is a reparse point and no link. One another group may write, though
+    not delete, is refused as any other is, and a folder is entered, so a file below it is judged too; each
+    before uv runs any Python (exit 127, naming the entry). The control, the same synced entries only the
+    account can change, runs the plant and the script."""
+    runner, head = _python_runner(tmp_path, elevated="$true")
+    marker = tmp_path / "planted-pth-ran.txt"
+    probe, planted = _planted_python_probe(tmp_path, marker)
+    (site_packages,) = planted.glob("*/Lib/site-packages")
+    file, folder = site_packages / "pwshpy_planted.pth", site_packages / "pwshpy_synced"
+    folder.mkdir()
+    below = folder / "module.py"
+    below.write_text("", encoding="utf-8")
+    entry = {"file": file, "folder": folder, "file-in-folder": below}.get(opened)
+    if entry is not None:
+        # Write access to the data alone, no right that would delete or take over the entry itself.
+        _icacls(entry, "/grant", f"*{_SID_ANOTHER_GROUP}:(WD,AD)")
+    with _cloud_folder(planted, file, folder):
+        result = _run_with_path(tmp_path, runner, path_first=head, env=probe, cwd=_clean_cwd(tmp_path))
+    if entry is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert marker.is_file(), "the control never ran the planted .pth: " + result.stderr
+        return
+    assert not marker.exists(), "uv ran a Python another group may change elevated: " + marker.read_text()
+    assert result.returncode == 127, result.stdout + result.stderr
+    # Named by its place below the tree, which the run reaches through the data home's link to it.
+    named = f"{os.sep}{entry.relative_to(planted)} lets {_SID_ANOTHER_GROUP} change it"
+    assert _PYTHON_DIR_REFUSED in result.stderr and named in result.stderr, result.stderr
 
 
 @pytest.mark.local_only

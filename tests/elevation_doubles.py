@@ -1052,6 +1052,10 @@ def with_data_home(text: str, scratch: Path, *, powershell: bool) -> str:
 
 #: How the ``.ps1`` runner asks Windows for a known folder.
 PS1_KNOWN_FOLDER_CALL = "[Environment]::GetFolderPath("
+#: How it asks for the PSModulePath the registry holds for the account and for the machine.
+PS1_REGISTERED_MODULES_CALL = "[Environment]::GetEnvironmentVariable('PSModulePath', $scope)"
+#: Prefix of the variables (``...User``, ``...Machine``) a test answers that question with.
+REGISTERED_MODULES_ENV = "PWSHPY_TEST_MODULES_"
 
 
 def with_known_folders(text: str, folders: dict[str, Path]) -> str:
@@ -1059,24 +1063,32 @@ def with_known_folders(text: str, folders: dict[str, Path]) -> str:
 
     ``folders`` maps the names of ``Environment.SpecialFolder`` members to directories; a folder it does
     not name throws, so no run can reach a real one. The API call is what is replaced, not the runner's
-    own lookups: which folder the runner asks for, and what it keeps below it, is the shipped code.
+    own lookups: which folder the runner asks for, and what it keeps below it, is the shipped code. The
+    registry's PSModulePath, which this host may have set to anything, is answered from the environment
+    (:data:`REGISTERED_MODULES_ENV`), empty unless the test sets it.
 
     Example:
         >>> out = with_known_folders("$x = [Environment]::GetFolderPath($f)", {"ProgramFiles": Path("/pf")})
-        >>> "'ProgramFiles' { return " in out, out.endswith("$x = Get-PwshPyTestKnownFolder -Folder ($f)")
+        >>> "::ProgramFiles) { return " in out, out.endswith("$x = Get-PwshPyTestKnownFolder -Folder ($f)")
         (True, True)
     """
     assert PS1_KNOWN_FOLDER_CALL in text, "the runner asks for no known folder"
     # Before the first function: a .ps1's param block must stay its first statement.
     head = "function "
     at = text.index("\n" + head) + 1 if "\n" + head in text else 0
-    answers = "\n".join(f"        '{name}' {{ return {ps_literal(path)} }}" for name, path in folders.items())
-    double = (
-        "function Get-PwshPyTestKnownFolder {\n    param([Environment+SpecialFolder] $Folder)\n\n"
-        f"    switch ([string]$Folder) {{\n{answers}\n    }}\n"
-        '    throw "the test answers no known folder $Folder"\n}\n\n'
+    # Compared by value, not by name: MyDocuments and Personal are one member, and .NET prints either.
+    # A second argument (how to treat a missing folder) makes $Folder an array.
+    answers = "\n".join(
+        f"    if ($Folder[0] -eq [Environment+SpecialFolder]::{name}) {{ return {ps_literal(path)} }}"
+        for name, path in folders.items()
     )
-    asked = text.replace(PS1_KNOWN_FOLDER_CALL, "Get-PwshPyTestKnownFolder -Folder (")
+    double = (
+        f"function Get-PwshPyTestKnownFolder {{\n    param([object[]] $Folder)\n\n{answers}\n"
+        '    throw "the test answers no known folder $($Folder[0])"\n}\n\n'
+    )
+    asked = text.replace(PS1_KNOWN_FOLDER_CALL, "Get-PwshPyTestKnownFolder -Folder (").replace(
+        PS1_REGISTERED_MODULES_CALL, f"[Environment]::GetEnvironmentVariable('{REGISTERED_MODULES_ENV}' + $scope)"
+    )
     return asked[:at] + double + asked[at:]
 
 
@@ -1195,6 +1207,7 @@ __all__ = [
     "with_download_doubles",
     "write_download_double",
     "with_data_home",
+    "REGISTERED_MODULES_ENV",
     "with_known_folders",
     "without_python_dir_check",
     "write_fake_sudo",

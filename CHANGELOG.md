@@ -48,6 +48,26 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   An elevated run now follows only a receipt no other account can modify, and writes a line when it
   does not run the update. `uv self update` also starts Windows' own `powershell`, never one from the
   caller's `PATH`.
+- Packed `.ps1` runner, elevated on Windows: `uv self update` starts a Windows PowerShell that runs the
+  profile scripts and loads the modules of the account's `Documents\WindowsPowerShell`, so another
+  account able to modify that folder could have its code run elevated. An elevated run now updates uv
+  only when no other account can modify that folder (wherever Windows keeps `Documents`), anything in
+  it, or a module directory the registry names; otherwise it writes `pwshpy: uv self update was not run
+  (...)` and runs that uv as it is or, when it is older than the packed minimum, installs one in the
+  machine folder. A `Documents` folder on a network share counts as one others can modify.
+- Packed `.ps1` runner, elevated on Windows with pwsh 7: the runner's own process and uv's installer
+  could load a module from the account's `Documents\PowerShell\Modules` in place of a built-in one. Both
+  now load built-in modules only, and the installer runs in Windows PowerShell 5.1. The packed script
+  still gets the module path of its caller.
+- Packed `.ps1` runner, elevated on Windows: the caller's variables could decide where uv itself comes
+  from. uv's installer and `uv self update` got all of them, `UV_DOWNLOAD_URL`, `INSTALLER_DOWNLOAD_URL`
+  and the proxy ones included, because an elevated run dropped its list only after uv was installed or
+  updated. Now both get none of the caller's variables but those that name the account and the machine,
+  `uv self update` reads no `uv.toml`, and the runner downloads the installer without the caller's
+  proxy. Each variable starting with `UV_`, `INSTALLER_`, `AXOUPDATER_` or `CARGO_DIST_` that is left out
+  is named once on stderr. Where the way out is a proxy only these variables name, an elevated run can
+  therefore no longer install or update uv, as a root run on Linux and macOS already could not:
+  install uv beforehand.
 
 ## [1.22.0] - 2026-12-20
 

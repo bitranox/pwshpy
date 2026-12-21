@@ -21,8 +21,10 @@ and the uv-absent test (it blanks ``PATH``/``HOME``, which can break process cre
 from __future__ import annotations
 
 import atexit
+import contextlib
 import ctypes
 import functools
+import http.server
 import json
 import os
 import re
@@ -33,9 +35,9 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from pathlib import Path
-from typing import IO, NamedTuple, cast
+from typing import IO, Any, ClassVar, NamedTuple, cast
 
 import pytest
 from elevation_doubles import (
@@ -54,6 +56,7 @@ from elevation_doubles import (
     PS1_INSTALLER_DOWNLOADERS,
     PS_SINGLE_QUOTES,
     REAL_ACCOUNT_CACHE_GROUP,
+    REGISTERED_MODULES_ENV,
     RUNNING_AS_ROOT,
     UV_SOURCE_VARIABLES,
     data_home,
@@ -114,6 +117,8 @@ def _selected_powershell() -> str | None:
 
 _PWSH = _selected_powershell()
 _UV = shutil.which("uv")
+#: Whether the host is Windows PowerShell 5.1 rather than pwsh.
+_HOST_IS_WINDOWS_POWERSHELL = _PWSH is not None and Path(_PWSH).stem.lower() == "powershell"
 #: Passed on every run: a run that finds no uv it may use must fail with 127, never fetch the network
 #: installer, which would install uv into the real profile of whoever runs the suite (it did once,
 #: on the dev VM, while the runner refused every uv during a RED run).
@@ -436,9 +441,8 @@ def _corrupt_payload(runner: Path) -> None:
 
 
 @pytest.mark.os_windows
-@pytest.mark.skipif(
-    sys.platform != "win32" or shutil.which("powershell") is None, reason="needs Windows PowerShell 5.1"
-)
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+@pytest.mark.parametrize("host", ["powershell", "pwsh"])
 @pytest.mark.parametrize(
     ("arguments", "corrupt", "expected_code"),
     [
@@ -451,7 +455,7 @@ def _corrupt_payload(runner: Path) -> None:
     ],
 )
 def test_windows_powershell_gets_its_module_path_back_on_every_exit(
-    tmp_path: Path, arguments: tuple[str, ...], corrupt: bool, expected_code: str
+    tmp_path: Path, arguments: tuple[str, ...], corrupt: bool, expected_code: str, host: str
 ) -> None:
     """[310]: under Windows PowerShell 5.1 the runner narrows its process's PSModulePath to 5.1's own
     module directory. Run from an interactive 5.1 console (``.\\tool.ps1``) it runs in the console's
@@ -459,9 +463,11 @@ def test_windows_powershell_gets_its_module_path_back_on_every_exit(
     error, a failure exit, a terminating error, the script's own exit - never only on the path that
     runs the script: the console would otherwise keep the narrowed value and stop autoloading its
     modules (PowerShellGet, Pester, the user's own). One 5.1 process runs the runner with ``&`` and
-    then reads its PSModulePath, as that console would."""
-    powershell = shutil.which("powershell")
-    assert powershell is not None
+    then reads its PSModulePath, as that console would. pwsh 7 narrows its own when this process holds an
+    administrator token, and puts directories of its own in front of the caller's as it starts."""
+    powershell = shutil.which(host)
+    if powershell is None:
+        pytest.skip(f"no {host} on PATH")
     manifest = pack_script(_project(tmp_path))
     runner = Path(manifest.output_path)
     if corrupt:
@@ -475,7 +481,10 @@ def test_windows_powershell_gets_its_module_path_back_on_every_exit(
     assert code.startswith(f"CODE={expected_code}"), result.stdout + result.stderr
     if corrupt:
         assert "corrupt" in code.lower(), result.stdout + result.stderr
-    assert (same, after) == ("SAME=True", f"AFTER={caller_value}"), result.stdout + result.stderr
+    assert same == "SAME=True", result.stdout + result.stderr
+    if host == "powershell":
+        assert after == f"AFTER={caller_value}", result.stdout + result.stderr
+    assert str(modules) in after.removeprefix("AFTER=").split(os.pathsep), result.stdout + result.stderr
 
 
 def test_packed_script_returns_its_own_exit_code_under_native_error_action(tmp_path: Path) -> None:
@@ -6270,11 +6279,12 @@ class _WindowsFolders(NamedTuple):
     """The known folders of one test, with the permissions Windows gives them: a Common Files only
     administrators can change, in a Program Files of the same kind, on a drive whose root every signed-in
     account may create folders in; and a profile whose AppData, with everything in it, another group may
-    modify."""
+    modify and whose Documents only its account can."""
 
     common_files: Path
     local: Path
     roaming: Path
+    documents: Path
 
     @property
     def machine(self) -> Path:
@@ -6288,6 +6298,7 @@ class _WindowsFolders(NamedTuple):
             "CommonProgramFiles": self.common_files,
             "LocalApplicationData": self.local,
             "ApplicationData": self.roaming,
+            "MyDocuments": self.documents,
         }
 
     def environment(self) -> dict[str, str]:
@@ -6310,7 +6321,8 @@ def _windows_folders(tmp_path: Path) -> _WindowsFolders:
     _icacls(drive, "/grant", "*S-1-5-11:(AD)")
     common_files = _private_dir(drive / "Program Files" / "Common Files")
     app_data = _user_writable_dir(tmp_path / "profile" / "AppData", sid=_SID_ANOTHER_GROUP)
-    folders = _WindowsFolders(common_files, app_data / "Local", app_data / "Roaming")
+    documents = _private_dir(tmp_path / "profile" / "Documents")
+    folders = _WindowsFolders(common_files, app_data / "Local", app_data / "Roaming", documents)
     folders.local.mkdir()
     folders.roaming.mkdir()
     return folders
@@ -6634,16 +6646,26 @@ print("uv:" + (os.environ.get("PWSHPY_TEST_UV") or os.environ.get("UV") or ""))
 print("temp:" + "|".join(os.environ.get(name, "") for name in ("TEMP", "TMP", "TMPDIR")))
 print("which:" + (shutil.which("uv") or ""))
 print("caller:" + "|".join(name for name in os.environ if name.startswith("PWSHPY_PACK_CALLER")))
+print("modules:" + os.environ.get("PSModulePath", ""))
 """
 
 #: A local stand-in for uv's Windows installer (read in uv 0.14's): it unpacks uv below TEMP, copies it from
 #: there to UV_INSTALL_DIR or, without one, <profile>\.local\bin, leaves the archive in TEMP and writes the
-#: receipt below XDG_CONFIG_HOME or LOCALAPPDATA. It records its own path and the environment it got.
-_UV_INSTALLER_STAND_IN = r"""$record = @{ script = $PSCommandPath; temp = [IO.Path]::GetTempPath() }
+#: receipt below XDG_CONFIG_HOME or LOCALAPPDATA. It records its own path and the environment it got, and
+#: asks every address a variable names for the download (the real one asks the first). Its first command is
+#: one a planted module replaces: once a built-in module is loaded, no other is looked for.
+_UV_INSTALLER_STAND_IN = r"""$null = Join-Path 'a' 'b'
+$record = @{ script = $PSCommandPath; temp = [IO.Path]::GetTempPath() }
 foreach ($name in 'PATH', 'UV_INSTALL_DIR', 'UV_NO_MODIFY_PATH', 'UV_UNMANAGED_INSTALL', 'XDG_CONFIG_HOME') {
     $record[$name] = [Environment]::GetEnvironmentVariable($name)
 }
+$record['names'] = @(Get-ChildItem -LiteralPath 'Env:' | ForEach-Object { $_.Name })
 [IO.File]::WriteAllText(@RECORD@, (ConvertTo-Json -Compress -InputObject $record))
+foreach ($name in 'UV_DOWNLOAD_URL', 'INSTALLER_DOWNLOAD_URL', 'UV_INSTALLER_GITHUB_BASE_URL',
+    'UV_INSTALLER_GHE_BASE_URL') {
+    $address = [Environment]::GetEnvironmentVariable($name)
+    if ($address) { $null = Invoke-WebRequest -UseBasicParsing -Uri "$address/$name" }
+}
 $unpacked = Join-Path ([IO.Path]::GetTempPath()) 'unpacked'
 New-Item -ItemType Directory -Force -Path $unpacked | Out-Null
 Copy-Item -LiteralPath @UV@ -Destination (Join-Path $unpacked 'uv.exe')
@@ -6683,7 +6705,7 @@ static class StandIn {
             // As the real one starts it: no -File, so PowerShell reads the path as a command. TEMP as it is,
             // since GetTempPath writes a short name out in .NET, which the real one's does not.
             string installer = Path.Combine(Environment.GetEnvironmentVariable("TEMP"), "installer.ps1");
-            File.WriteAllText(installer, "exit 0");
+            File.WriteAllText(installer, "$null = Join-Path 'a' 'b'\nexit 0");
             ProcessStartInfo step = new ProcessStartInfo("powershell", "-ExecutionPolicy ByPass \"" + installer + "\"");
             step.UseShellExecute = false;
             step.EnvironmentVariables.Remove("PSModulePath");
@@ -6757,10 +6779,10 @@ class _InstallRun(NamedTuple):
     def private_temp(self) -> Path:
         return self.folders.machine / "pwshpy-tmp"
 
-    def installed(self) -> dict[str, str | None]:
+    def installed(self) -> dict[str, object]:
         """What the installer recorded of its run; it must have run."""
         assert self.record.is_file(), "uv's installer did not run"
-        return cast("dict[str, str | None]", json.loads(self.record.read_text(encoding="utf-8-sig")))
+        return cast("dict[str, object]", json.loads(self.record.read_text(encoding="utf-8-sig")))
 
     def run(self, tmp_path: Path, *path_first: Path, **env: str) -> subprocess.CompletedProcess[str]:
         """Run elevated with ``path_first`` and System32 as the whole PATH and the profile as the caller's."""
@@ -6783,16 +6805,35 @@ class _InstallRun(NamedTuple):
         )
 
 
-def _install_run(tmp_path: Path, *, installs: Path, min_uv: str = "none") -> _InstallRun:
+def _install_run(
+    tmp_path: Path,
+    *,
+    installs: Path,
+    min_uv: str = "none",
+    elevated: bool = True,
+    documents: Path | None = None,
+    download: bool = True,
+) -> _InstallRun:
+    """``documents`` is what Windows names as Documents in place of the profile's own; ``download=False``
+    keeps the runner's own download of the installer."""
     folders = _windows_folders(tmp_path)
+    if documents is not None:
+        folders = folders._replace(documents=documents)
     (folders.machine / "uv").mkdir(parents=True)
     (folders.machine / "uv" / "python").symlink_to(_needs_managed_python(), target_is_directory=True)
-    runner, _ = _known_folder_runner(tmp_path, folders, source=_ENTRY_REPORTING_UV_AND_TEMP, min_uv=min_uv)
+    runner, _ = _known_folder_runner(
+        tmp_path,
+        folders,
+        elevated="$true" if elevated else "$false",
+        source=_ENTRY_REPORTING_UV_AND_TEMP,
+        min_uv=min_uv,
+    )
     record = tmp_path / "installer-ran.json"
     installer = tmp_path / "local-uv-install.ps1"
     text = _UV_INSTALLER_STAND_IN.replace("@RECORD@", ps_literal(record)).replace("@UV@", ps_literal(installs))
     installer.write_text(text, encoding="utf-8-sig")
-    _with_local_uv_installer(runner, installer)
+    if download:
+        _with_local_uv_installer(runner, installer)
     arranged = _InstallRun(folders, runner, record)
     arranged.caller_temp.mkdir()
     return arranged
@@ -6805,8 +6846,8 @@ def _reported(result: subprocess.CompletedProcess[str], what: str) -> str:
     return values[0]
 
 
-def _below(path: str | None, directory: Path) -> bool:
-    return path is not None and Path(path).is_relative_to(directory)
+def _below(path: object, directory: Path) -> bool:
+    return isinstance(path, str) and Path(path).is_relative_to(directory)
 
 
 @pytest.mark.local_only
@@ -6982,6 +7023,406 @@ def test_an_elevated_run_installs_no_uv_where_another_group_may_modify_it(tmp_pa
     assert result.returncode == 127, result.stdout + result.stderr
     assert f"pwshpy: refusing to install uv in {opened}: " in result.stderr, result.stderr
     assert not arranged.record.exists() and list(opened.iterdir()) == [], result.stderr
+
+
+# --- Windows: what an elevated run's PowerShell processes load, and which variables choose uv -------------
+# uv's updater starts its installer as a bare `powershell` without -NoProfile, pwsh 7 puts the account's own
+# module folder first in any process, and uv's installer and updater read variables that name another source.
+
+#: A module whose commands stand in front of the built-in ones they hand on to, and a profile script: each
+#: writes a line saying which process loaded it. ``@MARK@`` is the file.
+_PLANTED_PROFILE = "[IO.File]::AppendAllText(@MARK@, 'profile|' + [Environment]::CommandLine + \"`n\")\n"
+_PLANTED_COMMANDS = {
+    "Join-Path": "Microsoft.PowerShell.Management",
+    "New-Object": "Microsoft.PowerShell.Utility",
+    "Get-FileHash": "Microsoft.PowerShell.Utility",
+    "Invoke-RestMethod": "Microsoft.PowerShell.Utility",
+}
+_PLANTED_MODULE = (
+    "[IO.File]::AppendAllText(@MARK@, 'module|' + [Environment]::CommandLine + \"`n\")\n"
+    + "".join(
+        f"function {name} {{ if ($MyInvocation.ExpectingInput) {{ $input | {module}\\{name} @args }}"
+        f" else {{ {module}\\{name} @args }} }}\n"
+        for name, module in _PLANTED_COMMANDS.items()
+    )
+    + f"Export-ModuleMember -Function {', '.join(_PLANTED_COMMANDS)}\n"
+)
+
+
+def _plant_powershell_folders(documents: Path, mark: Path) -> None:
+    """Profile scripts and a module in the folders both PowerShells read below ``documents``."""
+    for folder in ("WindowsPowerShell", "PowerShell"):
+        module = documents / folder / "Modules" / "PwshPyShadow"
+        module.mkdir(parents=True)
+        planted = {
+            documents / folder / "profile.ps1": _PLANTED_PROFILE,
+            documents / folder / "Microsoft.PowerShell_profile.ps1": _PLANTED_PROFILE,
+            module / "PwshPyShadow.psm1": _PLANTED_MODULE,
+        }
+        for path, text in planted.items():
+            path.write_text(text.replace("@MARK@", ps_literal(mark)), encoding="utf-8")
+
+
+def _loaded(mark: Path) -> list[str]:
+    """What the planted files wrote, one line per file a process loaded."""
+    return mark.read_text(encoding="utf-8").splitlines() if mark.exists() else []
+
+
+def _needs_a_live_plant(host: str, profile: Path, mark: Path) -> None:
+    """Skip unless ``host``, started plainly as the test's account, loads both planted files: Windows then
+    follows USERPROFILE to the test's Documents, and finding none loaded later means something."""
+    env = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
+    subprocess.run(  # noqa: S603 - fixed argv from a resolved interpreter path
+        [host, "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$null = Join-Path 'a' 'b'"],
+        capture_output=True,
+        timeout=120,
+        check=False,
+        env={**env, "USERPROFILE": str(profile)},
+    )
+    kinds = {line.partition("|")[0] for line in _loaded(mark)}
+    if kinds != {"profile", "module"}:
+        pytest.skip(f"{host} does not read the test's Documents folder (this account's is redirected): {kinds}")
+    mark.unlink()
+
+
+def _open_to_another_group(path: Path) -> None:
+    grant = "(OI)(CI)M" if path.is_dir() else "M"
+    _icacls(path, "/grant", f"*{_SID_ANOTHER_GROUP}:{grant}")
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("too_old", [False, True], ids=["meets-the-minimum", "too-old"])
+@pytest.mark.parametrize(
+    "opened",
+    [
+        "WindowsPowerShell",
+        "WindowsPowerShell/profile.ps1",
+        "WindowsPowerShell/Modules/PwshPyShadow/PwshPyShadow.psm1",
+        "",
+    ],
+    ids=["folder", "profile-script", "module-file", "documents"],
+)
+def test_an_elevated_run_updates_no_uv_when_another_group_may_change_what_its_powershell_loads(
+    tmp_path: Path, opened: str, too_old: bool
+) -> None:
+    """`uv self update` starts its installer as a bare `powershell`, which runs the profile scripts and
+    loads the modules of the account's Documents\\WindowsPowerShell, elevated. When another group may change
+    that folder, a file in it or the folder above, the update is not run and one line says why; the uv runs
+    as it is, or gives way to one installed into the machine folder. Nothing planted there runs."""
+    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
+    mark = tmp_path / "loaded.txt"
+    _plant_powershell_folders(arranged.folders.documents, mark)
+    _needs_a_live_plant(str(shutil.which("powershell")), arranged.profile, mark)
+    target = arranged.folders.documents / opened
+    _open_to_another_group(target)
+    version = _OLD_UV if too_old else _CURRENT_UV
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=version, updates_to=_CURRENT_UV)
+    result = arranged.run(tmp_path, uv.parent)
+    assert _loaded(mark) == [], result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "self update" not in [call for call, _ in _exe_calls(uv)], _exe_calls(uv)
+    [line] = [line for line in result.stderr.splitlines() if "uv self update was not run (" in line]
+    assert "loads profile scripts and modules" in line and f"{target} lets {_SID_ANOTHER_GROUP} change it" in line, line
+    ran = arranged.machine_uv if too_old else uv
+    assert _same(Path(_reported(result, "uv")), ran), result.stdout + result.stderr
+    assert arranged.record.is_file() is too_old, result.stdout
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_updates_uv_when_only_the_account_can_change_its_powershell_folder(tmp_path: Path) -> None:
+    """An account whose Documents only it, SYSTEM and Administrators can change keeps its update, and what
+    that account put there itself still runs, as in every PowerShell it starts. This is also what the test
+    above would see if the update ran there."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
+    mark = tmp_path / "loaded.txt"
+    _plant_powershell_folders(arranged.folders.documents, mark)
+    _needs_a_live_plant(str(shutil.which("powershell")), arranged.profile, mark)
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_OLD_UV, updates_to=_CURRENT_UV)
+    result = arranged.run(tmp_path, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"pwshpy: uv self update brought the uv at {uv} from {_OLD_UV} to {_CURRENT_UV}" in result.stderr
+    loaded = _loaded(mark)
+    assert {line.partition("|")[0] for line in loaded} == {"profile", "module"}, loaded
+    assert all("installer.ps1" in line for line in loaded), loaded
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_judges_the_documents_folder_windows_names(tmp_path: Path) -> None:
+    """Documents can be moved (OneDrive, a share), so the folder judged is the one Windows names, never the
+    one below USERPROFILE, which is left open to another group here. A private one elsewhere keeps the
+    update; one on a share is refused like every path on a share, whatever its server says of it."""
+    private = _private_dir(tmp_path / "moved")
+    arranged = _install_run(
+        tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV, documents=private / "Documents"
+    )
+    _user_writable_dir(arranged.profile / "Documents" / "WindowsPowerShell", sid=_SID_ANOTHER_GROUP)
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    result = arranged.run(tmp_path, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "self update" in [call for call, _ in _exe_calls(uv)], result.stderr
+    text = arranged.runner.read_text(encoding="utf-8")
+    here, share = ps_literal(private / "Documents"), ps_literal(_admin_share(private) + r"\Documents")
+    assert text.count(here) == 1
+    arranged.runner.write_text(text.replace(here, share), encoding="utf-8")
+    Path(f"{uv}.calls").unlink()
+    result = arranged.run(tmp_path, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "self update" not in [call for call, _ in _exe_calls(uv)], result.stderr
+    [line] = [line for line in result.stderr.splitlines() if "uv self update was not run (" in line]
+    assert _NETWORK_PATH in line, line
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("scope", ["User", "Machine"])
+def test_an_elevated_run_updates_no_uv_when_the_registry_names_an_open_module_directory(
+    tmp_path: Path, scope: str
+) -> None:
+    """uv takes PSModulePath out of the environment of the PowerShell it starts, which then reads the one the
+    registry holds for the account or the machine. A directory there that another group may change
+    refuses the update; the control, the same one before it is opened, does not."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
+    modules = _private_dir(tmp_path / "modules")
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    env = {REGISTERED_MODULES_ENV + scope: rf"%PWSHPY_TEST_ROOT%\{modules.name}", "PWSHPY_TEST_ROOT": str(tmp_path)}
+    updates: list[bool] = []
+    for opened in (False, True):
+        if opened:
+            _open_to_another_group(modules)
+        result = arranged.run(tmp_path, uv.parent, **env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        updates.append("self update" in [call for call, _ in _exe_calls(uv)])
+        Path(f"{uv}.calls").unlink()
+        assert (f"{modules} lets {_SID_ANOTHER_GROUP} change it" in result.stderr) is opened, result.stderr
+    assert updates == [True, False]
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_loads_no_module_of_the_accounts_own_while_it_installs_uv(tmp_path: Path) -> None:
+    """The runner's own process and the one that runs uv's installer load built-in modules alone: pwsh 7
+    puts Documents\\PowerShell\\Modules first in any process, so a module there ran in place of a built-in
+    one, elevated. The script still gets the module path its caller had."""
+    if not _host_elevated():
+        pytest.skip("only a process with an administrator token narrows pwsh 7's own module path")
+    assert _PWSH is not None
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe")
+    mark = tmp_path / "loaded.txt"
+    _plant_powershell_folders(arranged.folders.documents, mark)
+    _needs_a_live_plant(_PWSH, arranged.profile, mark)
+    result = arranged.run(tmp_path)
+    assert arranged.record.is_file(), result.stdout + result.stderr
+    assert _loaded(mark) == [], result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    if not _HOST_IS_WINDOWS_POWERSHELL:
+        own = str(arranged.folders.documents / "PowerShell" / "Modules")
+        assert own in _reported(result, "modules").split(os.pathsep), result.stdout
+
+
+class _Contacts(http.server.BaseHTTPRequestHandler):
+    """Answers every GET with nothing and keeps what was asked for."""
+
+    asked: ClassVar[list[str]] = []
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - matches the base signature
+        pass
+
+    def do_GET(self) -> None:
+        self.asked.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+@pytest.fixture
+def contacts() -> Iterator[tuple[str, list[str]]]:
+    """A local server standing for a source the caller chose: its address and what it was asked for."""
+    handler = type("_OwnContacts", (_Contacts,), {"asked": cast("list[str]", [])})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", cast("list[str]", handler.__dict__["asked"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+#: Every variable uv 0.14's Windows installer takes a download address from, read in the script itself.
+_INSTALLER_SOURCES = (
+    "UV_DOWNLOAD_URL",
+    "INSTALLER_DOWNLOAD_URL",
+    "UV_INSTALLER_GITHUB_BASE_URL",
+    "UV_INSTALLER_GHE_BASE_URL",
+)
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("elevated", [True, False], ids=["elevated", "not-elevated"])
+def test_an_elevated_run_lets_no_variable_choose_where_uv_is_installed_from(
+    tmp_path: Path, contacts: tuple[str, list[str]], elevated: bool
+) -> None:
+    """uv's installer downloads from the address these variables name, so whoever sets one chose the uv an
+    elevated run executes. Elevated, the installer gets none of them, nor any other variable of the
+    caller's, and each is named once; the server they point at is not contacted. Not elevated, the
+    control, nothing changes: it is contacted once for each."""
+    address, asked = contacts
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", elevated=elevated)
+    planted = dict.fromkeys(_INSTALLER_SOURCES, address)
+    result = arranged.run(
+        tmp_path, **planted, UV_A_NEW_ONE="1", UV_UNMANAGED_INSTALL=str(tmp_path / "x"), GITHUB_PATH="x"
+    )
+    installed = arranged.installed()
+    names = [str(name).upper() for name in cast("list[str]", installed["names"])]
+    if not elevated:
+        assert sorted(asked) == sorted(f"/{name}" for name in _INSTALLER_SOURCES), result.stderr
+        assert "UV_A_NEW_ONE" in names and "not passing" not in result.stderr, result.stderr
+        return
+    assert asked == [], result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    ours = {"UV_INSTALL_DIR", "UV_NO_MODIFY_PATH", "UV_NO_CONFIG"}
+    assert {name for name in names if name.startswith(("UV_", "INSTALLER_"))} == ours, names
+    assert not {"GITHUB_PATH", "PWSHPY_PACK_CALLER", "XDG_BIN_HOME"} & set(names), names
+    for name in (*_INSTALLER_SOURCES, "UV_A_NEW_ONE", "UV_UNMANAGED_INSTALL"):
+        assert result.stderr.count(f"pwshpy: not passing {name} to uv's installer") == 1, result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_lets_no_variable_choose_where_uv_is_updated_from(tmp_path: Path) -> None:
+    """`uv self update` reads the installer's variables and more of its own, and hands them all to the
+    installer it starts; it also reads the uv.toml below APPDATA, which can name a proxy. An update that
+    fails is followed by an install, and a variable both would have read is named once."""
+    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
+    # Updated to a version that is still too old, so the run installs one as well.
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_OLD_UV, updates_to=_OLD_UV)
+    sources = (*_INSTALLER_SOURCES, "UV_ASTRAL_MIRROR_URL", "AXOUPDATER_APP_NAME", "CARGO_DIST_FORCE_INSTALL_DIR")
+    others = {"HTTPS_PROXY": "http://127.0.0.1:9", "UV_INSECURE_HOST": "x", "CARGO_HOME": "x"}
+    result = arranged.run(tmp_path, uv.parent, **dict.fromkeys(sources, "http://127.0.0.1:9"), **others)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert arranged.record.is_file(), result.stdout
+    [update] = [env for call, env in _exe_calls(uv) if call == "self update"]
+    assert not (set(sources) | set(others)) & set(update), update
+    assert update["UV_NO_CONFIG"] == "1", update
+    for name in (*sources, "HTTPS_PROXY", "UV_INSECURE_HOST"):
+        named = [line for line in result.stderr.splitlines() if re.search(rf"(ignoring|passing) {name}\b", line)]
+        assert len(named) == 1, result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("elevated", [True, False], ids=["elevated", "not-elevated"])
+def test_an_elevated_run_downloads_uvs_installer_past_the_callers_proxy(
+    tmp_path: Path, contacts: tuple[str, list[str]], elevated: bool
+) -> None:
+    """pwsh 7 sends the runner's own download of uv's installer through the proxy the environment names,
+    which could then answer with any script, run elevated. Elevated, the proxy is ignored before the
+    download and named, though the download fails; not elevated, the control, it is asked. The address
+    exists nowhere, so only a proxy can answer it."""
+    if _HOST_IS_WINDOWS_POWERSHELL:
+        pytest.skip("Windows PowerShell 5.1 reads no proxy variable")
+    address, asked = contacts
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", elevated=elevated, download=False)
+    text = arranged.runner.read_text(encoding="utf-8")
+    real, nowhere = "-Uri 'https://astral.sh/uv/install.ps1'", "-Uri 'http://uv-installer.invalid/install.ps1'"
+    assert text.count(real) == 1
+    arranged.runner.write_text(text.replace(real, nowhere), encoding="utf-8")
+    result = arranged.run(tmp_path, HTTP_PROXY=address)
+    assert asked == ([] if elevated else ["http://uv-installer.invalid/install.ps1"]), result.stderr
+    assert ("pwshpy: ignoring HTTP_PROXY: " in result.stderr) is elevated, result.stderr
+    assert result.returncode != 0, result.stdout
+
+
+class _SyncRegistration(ctypes.Structure):
+    """CF_SYNC_REGISTRATION, by which a program names itself the provider of a cloud folder."""
+
+    _fields_ = (
+        ("size", ctypes.c_uint32),
+        ("name", ctypes.c_wchar_p),
+        ("version", ctypes.c_wchar_p),
+        ("identity", ctypes.c_void_p),
+        ("identity_length", ctypes.c_uint32),
+        ("file_identity", ctypes.c_void_p),
+        ("file_identity_length", ctypes.c_uint32),
+        ("provider", ctypes.c_ubyte * 16),
+    )
+
+
+@contextlib.contextmanager
+def _cloud_folder(root: Path, *entries: Path) -> Generator[None, None, None]:
+    """``entries`` below ``root`` made what OneDrive makes of a synced file or folder (a placeholder with
+    its content on disk), through Windows' own Cloud Files API; or a skip where it is missing."""
+    if sys.platform != "win32":
+        pytest.skip("needs Windows' Cloud Files API")
+    try:
+        api = ctypes.WinDLL("cldapi")
+    except OSError as exc:
+        pytest.skip(f"no Cloud Files API: {exc}")
+    registration = _SyncRegistration(name="pwshpy-test", version="1")
+    registration.size = ctypes.sizeof(registration)
+    registration.provider[0] = 1
+    # CF_SYNC_POLICIES: full hydration, always-full population, the defaults for the rest.
+    policies = (ctypes.c_uint32 * 6)(24, 2, 3, 0, 0, 0)
+    registered = api.CfRegisterSyncRoot(
+        ctypes.c_wchar_p(str(root)), ctypes.byref(registration), ctypes.byref(policies), 0
+    )
+    if registered != 0:
+        pytest.skip(f"the Cloud Files API refuses {root}: 0x{registered & 0xFFFFFFFF:08x}")
+    try:
+        kernel = cast("Any", ctypes.WinDLL("kernel32", use_last_error=True))
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        for entry in entries:
+            handle = ctypes.c_void_p(
+                kernel.CreateFileW(ctypes.c_wchar_p(str(entry)), 0x40000000, 7, None, 3, 0x02200000, None)
+            )
+            assert handle.value not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()
+            converted = api.CfConvertToPlaceholder(handle, b"id", 2, 1, None, None)
+            kernel.CloseHandle(handle)
+            assert converted == 0, f"{entry}: 0x{converted & 0xFFFFFFFF:08x}"
+        yield
+    finally:
+        api.CfUnregisterSyncRoot(ctypes.c_wchar_p(str(root)))
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("opened", ["", "Tool", "Tool/Tool.psm1"], ids=["none", "folder", "file"])
+def test_an_elevated_run_judges_a_synced_module_as_the_file_or_folder_it_is(tmp_path: Path, opened: str) -> None:
+    """A Documents folder OneDrive keeps holds files and folders that are reparse points, not links. One only
+    the account can change keeps the update; one another group may write is refused as any other is, and
+    a folder is entered, so a file below it is judged too."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
+    modules = arranged.folders.documents / "WindowsPowerShell" / "Modules"
+    tool = modules / "Tool"
+    tool.mkdir(parents=True)
+    script = tool / "Tool.psm1"
+    script.write_text("", encoding="utf-8")
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    if opened:
+        # Write access to the data alone, no right that would delete or take over the entry itself.
+        _icacls(modules / opened, "/grant", f"*{_SID_ANOTHER_GROUP}:(WD,AD)")
+    with _cloud_folder(arranged.folders.documents, script, tool):
+        result = arranged.run(tmp_path, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("self update" in [call for call, _ in _exe_calls(uv)]) is (not opened), result.stderr
+    if opened:
+        assert f"{modules / opened} lets {_SID_ANOTHER_GROUP} change it" in result.stderr, result.stderr
 
 
 #: The comment above the runner's own create of its empty git configuration file.

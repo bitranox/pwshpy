@@ -663,7 +663,16 @@ Details worth knowing:
   is older than the packed minimum, installs one in the machine folder. The same line and outcome
   follow on a volume with short (8.3) file names switched off: `uv self update` cannot start its
   installer from a path with a space, as every one below `Program Files` has, and the runner names
-  that folder to it by its short name.
+  that folder to it by its short name. They follow too when another account can modify the account's
+  `Documents\WindowsPowerShell` (where Windows keeps `Documents`, a network share always counting),
+  anything in it, or a module directory the registry's `PSModulePath` names: `uv self update` starts a
+  Windows PowerShell that runs the profile scripts and loads the modules there. The runner's own
+  process and uv's installer load built-in modules only. Neither the installer nor the update gets any
+  of your variables that could name another source for uv: each one starting with `UV_`, `INSTALLER_`,
+  `AXOUPDATER_` or `CARGO_DIST_` is left out for them with a `pwshpy: not passing <NAME> to uv's
+  installer or uv self update` line (the script's own run still gets those that are not on the list
+  below), no proxy variable is used and `uv self update` reads no `uv.toml`. Behind a proxy only those
+  variables name, uv must therefore be installed beforehand.
 - **Elevated on Windows, temporary files are private.** uv's installer unpacks the new `uv.exe` in
   `TEMP` before it copies it, and uv, git and a package's build backend may run programs from there,
   while the profile's `Temp` is a folder another account may be able to change. So `TEMP`, `TMP` and

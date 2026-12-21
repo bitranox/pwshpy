@@ -35,6 +35,7 @@
 #
 # Precedence (lowest to highest):
 #   defaults -> app config -> host config -> user config -> .env file -> env vars
+#   -> --set on the command line -> lib_log_rich's own LOG_* variables
 #
 # IMPORTANT: Never commit .env files containing secrets to version control
 #
@@ -73,11 +74,11 @@ console_level = "INFO"
 # Purpose: Where to send console output
 # Type: string
 # Default: "stderr"
-# Values: "stdout", "stderr", "both", "custom", "none"
+# Values: "stdout", "stderr", "both", "none"
 # Environment Variable: PWSHPY___LIB_LOG_RICH__CONSOLE_STREAM=stderr
 # .env: LIB_LOG_RICH__CONSOLE_STREAM=stderr
-# Note: "custom" requires console_stream_target parameter in code
-#       "none" suppresses all console output
+# Note: "none" suppresses all console output. lib_log_rich's "custom" needs a stream object
+#       passed in code, so a configuration that sets it is refused
 console_stream = "stderr"
 
 # Purpose: Console line layout preset
@@ -137,7 +138,7 @@ console_format_template = ""
 # Purpose: Rich color palette for console output
 # Type: string
 # Default: "dark"
-# Values: "classic", "dark", "neon", "pastel", or other Rich theme names
+# Values: "classic", "dark", "neon", "pastel" (any other name is refused)
 # Environment Variable: PWSHPY___LIB_LOG_RICH__CONSOLE_THEME=dark
 # .env: LIB_LOG_RICH__CONSOLE_THEME=dark
 console_theme = "dark"
@@ -183,7 +184,7 @@ backend_level = "WARNING"
 # Default: false
 # Environment Variable: PWSHPY___LIB_LOG_RICH__ENABLE_JOURNALD=true
 # .env: LIB_LOG_RICH__ENABLE_JOURNALD=true
-# Note: Requires python3-systemd package or pip install systemd
+# Note: Requires the pwshpy[journald] extra (systemd-python) in pwshpy's own environment
 #       Silently disabled on non-Linux systems
 enable_journald = false
 
@@ -300,6 +301,13 @@ enable_ring_buffer = true
 # Environment Variable: PWSHPY___LIB_LOG_RICH__RING_BUFFER_SIZE=25000
 # .env: LIB_LOG_RICH__RING_BUFFER_SIZE=25000
 ring_buffer_size = 25000
+
+# Purpose: JSON Lines file the ring buffer is loaded from at start and appended to when it is flushed
+# Type: string (file path); an existing directory is refused
+# Default: unset (memory only)
+# Environment Variable: PWSHPY___LIB_LOG_RICH__RING_BUFFER_CHECKPOINT=/var/tmp/pwshpy-log.jsonl
+# .env: LIB_LOG_RICH__RING_BUFFER_CHECKPOINT=/var/tmp/pwshpy-log.jsonl
+# ring_buffer_checkpoint = ""
 
 # ------------------------------------------------------------------------------
 # Dump Format Settings (for log.dump())

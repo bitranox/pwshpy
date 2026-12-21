@@ -15,8 +15,8 @@
 # Maximum length: 64 characters (DEFAULT_MAX_PROFILE_LENGTH)
 #
 # Character rules:
-#   - Must contain only ASCII alphanumeric characters, hyphens, underscores
-#   - Must start with an alphanumeric character
+#   - Must contain only ASCII alphanumeric characters, dots, hyphens, underscores
+#   - Must start with an alphanumeric character and must not end with a dot
 #   - Must not be empty
 #
 # Security checks:

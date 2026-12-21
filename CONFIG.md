@@ -31,6 +31,10 @@ Configuration is loaded and merged in the following order (lowest to highest pre
 
 **Merge behavior**: Each layer only needs to specify values it wants to override. Unspecified values inherit from lower layers.
 
+**Logging has one more source**: lib_log_rich's own `LOG_*` variables override every layer above,
+`--set` included, even when they come from a `.env` file. See
+[Method 1](#method-1-native-lib_log_rich-variables).
+
 ---
 
 ## File Locations
@@ -112,7 +116,10 @@ pwshpy --traceback config-deploy --target user
 
 ### View Configuration
 
-Display the merged configuration from all sources (defaults -> app -> host -> user -> .env -> env vars).
+Display the merged configuration from all sources (defaults -> app -> host -> user -> .env -> env vars
+-> `--set`). `LOG_*` variables are not part of it: `config` shows the layered value even while a
+`LOG_*` variable overrides it. A value whose key looks like a secret (`password`, `token`, `secret`)
+is shown as `***REDACTED***`, in both formats.
 
 #### Options Reference
 
@@ -145,6 +152,11 @@ pwshpy config --profile staging --format json --section lib_log_rich
 
 Deploy bundled default configuration to platform-specific directories.
 
+The deployed files set every default as an active value, so they also override the layers below: a
+`--target user` deploy hides what an administrator set in the app or host layer. To change only a few
+values, write a small file of your own instead (see
+[Customization Best Practices](#customization-best-practices)).
+
 #### Options Reference
 
 | Option             | Required | Description                                                                                                                   |
@@ -170,7 +182,7 @@ sudo pwshpy config-deploy --target app
 sudo pwshpy config-deploy --target host
 
 # Deploy to multiple locations at once
-pwshpy config-deploy --target user --target host
+sudo pwshpy config-deploy --target app --target host
 
 # Overwrite existing configuration
 pwshpy config-deploy --target user --force
@@ -363,7 +375,8 @@ the top of the destination on every platform.
 ### Runtime Overrides
 
 Use `--set` to override configuration values without modifying files. This option:
-- Has the **highest precedence** (overrides all other sources including environment variables)
+- Has the **highest precedence** of the layers (overrides files, `.env` and `PWSHPY___` environment
+  variables); only the `LOG_*` variables of the logging library override it
 - Can be **repeated** to set multiple values
 - Must appear **before** the command name
 
@@ -479,8 +492,28 @@ LOG_CONSOLE_LEVEL=DEBUG pwshpy get_process
 LOG_ENABLE_GRAYLOG=true LOG_GRAYLOG_ENDPOINT="logs.example.com:12201" pwshpy get_process
 ```
 
+The name is `LOG_` plus the `[lib_log_rich]` key in upper case (`console_theme` is
+`LOG_CONSOLE_THEME`), with these exceptions:
+
+| Key                  | Variable                                             |
+|----------------------|------------------------------------------------------|
+| `enable_ring_buffer` | `LOG_RING_BUFFER_ENABLED`                            |
+| `payload_limits`     | none; use `PWSHPY___LIB_LOG_RICH__PAYLOAD_LIMITS__*` |
+
+Tables and pairs are written as plain text here, not as JSON:
+
+| Variable               | Format                                    |
+|------------------------|-------------------------------------------|
+| `LOG_CONSOLE_STYLES`   | `LEVEL=style,LEVEL=style`                 |
+| `LOG_SCRUB_PATTERNS`   | `field=regex,field=regex`                 |
+| `LOG_GRAYLOG_ENDPOINT` | `host:port`                               |
+| `LOG_RATE_LIMIT`       | `max:seconds` (events allowed per window) |
+
 A `LOG_*` line in a `.env` file counts too: the `--env-file` when one is given, otherwise the
-nearest `.env` from the working directory up to the project root. Logging copies only the `LOG_*`
+nearest `.env` from the working directory up to the project root (the first directory holding a
+`pyproject.toml` or `.git`). This search is separate from the one for configuration keys (see
+[.env File Support](#env-file-support)): it takes a `.env` whatever its owner or number of hard
+links, and it does not fall back to the user configuration directory. Logging copies only the `LOG_*`
 lines of that file into the environment, and never over a variable that is already set, so no
 other line of a `.env` can pass itself off as an environment variable.
 
@@ -521,9 +554,11 @@ LIB_LOG_RICH__CONSOLE_STREAM=stdout
 An unquoted value is converted like an environment variable (`5432` becomes a number, `true` a
 boolean, `[1, 2]` a list); quote it (`"5432"`) to keep it as text.
 
-Only one `.env` file is read. Without `--env-file`, pwshpy looks for `.env` in the current
-directory and then in each parent directory up to the filesystem root, and uses the first one it
-finds. When none of them holds one, it falls back to a `.env` in the user configuration directory:
+For configuration keys only one `.env` file is read; the rules below do not apply to `LOG_*` lines
+(see [Method 1](#method-1-native-lib_log_rich-variables)). Without `--env-file`, pwshpy looks for
+`.env` in the current directory and then in each parent directory up to the filesystem root, and
+uses the first one it finds. When none of them holds one, it falls back to a `.env` in the user
+configuration directory:
 
 | Platform | Fallback `.env`                                                                       |
 |----------|---------------------------------------------------------------------------------------|
@@ -534,8 +569,9 @@ finds. When none of them holds one, it falls back to a `.env` in the user config
 With `--profile NAME` the fallback file is read from `profile/NAME/` in that directory; the upward
 search does not change. The search passes over a `.env` that has more than one hard link, and on
 Linux and macOS also one owned by a user other than you or root (for a symlink, the owner of the
-link or of its target), and logs a warning for each; it then goes on looking. Name such a file
-with `--env-file` to read it anyway.
+link or of its target), and then goes on looking. The warning for a skipped file reaches the log
+only when a command loads the configuration again after logging has started (`config --profile NAME`),
+so an ignored `.env` usually shows no message. Name such a file with `--env-file` to read it anyway.
 
 To load a specific `.env` file instead, use `--env-file`:
 
@@ -560,8 +596,8 @@ The `defaultconfig.toml` and files in `defaultconfig.d/` (bundled with the packa
 **Do NOT modify deployed configuration files directly.** `config-deploy --force` replaces them
 (keeping the old file as `<name>.bak`).
 
-Instead, create your own override file in the layer's `config.d/` directory using a high-numbered
-prefix (a file beside `config.toml` is never read):
+Instead, create your own override file in the layer's `config.d/` directory, with a name that sorts
+after `90-logging.toml` as text (a file beside `config.toml` is never read):
 
 ```bash
 # User-level customization (Linux)
@@ -579,7 +615,7 @@ prefix (a file beside `config.toml` is never read):
 
 **Why this works:**
 - Each layer reads `config.toml`, then the files in its `config.d/` directory in alphabetical order
-- Higher-numbered files (e.g., `999-`) load last and override earlier values
+- The order is by text, not by number: `999-` loads after `90-` and overrides it, `100-` loads before it
 - Your custom file won't be touched by updates that regenerate `config.toml`
 
 **Example `999-myconfig.toml`:**

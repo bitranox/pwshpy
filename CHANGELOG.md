@@ -22,6 +22,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   Python there first: `uv python install` elevated, with `UV_PYTHON_INSTALL_DIR` set to
   `<Program Files>\Common Files\pwshpy\uv\python`). `PWSHPY_PACK_CACHE` still decides where the
   payload unpacks. A run that is not elevated, and every run on Linux and macOS, is unchanged.
+- Packed `.ps1` runner, elevated on Windows: when it finds no uv it trusts, it installs uv into the
+  machine folder (`<Program Files>\Common Files\pwshpy\uv\bin`) instead of
+  `%USERPROFILE%\.local\bin`, and leaves the account's `PATH` as it is; the packed script finds that
+  uv in front of its `PATH`. A uv elsewhere that passes the check still runs.
+- Packed `.ps1` runner, elevated on Windows: uv, git, uv's installer and `uv self update` keep their
+  temporary files in the machine folder (`pwshpy-tmp`), which only SYSTEM and Administrators can read
+  or change, as a root run on Linux and macOS does below root's home. The script gets the caller's
+  `TEMP` and `TMP` back.
 
 ### Fixed
 
@@ -32,6 +40,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - Packed `.ps1` runner, elevated on Windows: two first runs at the same time could both find the empty
   git configuration file missing, and the slower one was refused with exit code 127. It now judges the
   file the other run made.
+- Packed `.ps1` runner, elevated on Windows: a PC whose only uv is in a profile folder another account
+  can modify could never finish an elevated run, because the uv it installed there was refused as well.
+- Packed `.ps1` runner, elevated on Windows: another account able to modify the caller's `TEMP` could
+  replace uv's installer, or the `uv.exe` it unpacks, between its download and its elevated start; one
+  able to modify `LOCALAPPDATA` could name another source for `uv self update` in uv's install receipt.
+  An elevated run now follows only a receipt no other account can modify, and writes a line when it
+  does not run the update. `uv self update` also starts Windows' own `powershell`, never one from the
+  caller's `PATH`.
 
 ## [1.22.0] - 2026-12-20
 

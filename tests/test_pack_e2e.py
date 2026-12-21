@@ -753,8 +753,10 @@ def test_no_install_uv_fails_cleanly_when_uv_is_absent(tmp_path: Path) -> None:
     empty.mkdir()
     barren = tmp_path / "barren-home"
     barren.mkdir()
+    # On an elevated Windows host the plain runner would make its folder in the real Common Files.
+    runner = _as_this_invoker(Path(manifest.output_path), [_NEVER_INSTALL_UV])
     result = subprocess.run(  # noqa: S603 - fixed argv from a resolved interpreter path
-        [str(_PWSH), "-NoProfile", "-NonInteractive", "-File", str(manifest.output_path), "-PwshPyNoInstallUv"],
+        [str(_PWSH), "-NoProfile", "-NonInteractive", "-File", str(runner), _NEVER_INSTALL_UV],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -2811,6 +2813,18 @@ def _trusting_the_uv_cache(text: str) -> str:
 _GIT_CONFIG_CHECK = "$PwshPyGitGlobalWhy = Get-PwshPyEmptyFileDistrust -Path $PwshPyGitGlobal"
 
 
+#: Where an elevated Windows run judges the folders above its private temporary directory, the first thing
+#: it makes in the machine folder.
+_TEMP_CHECK = "$why = Get-PwshPyDirChainDistrust -Path $temp"
+
+
+def _trusting_the_temporary_directory(text: str) -> str:
+    """``text`` with that check answering "trusted" (one counted substitution), for a test about a later
+    check of the same folder."""
+    assert text.count(_TEMP_CHECK) == 1
+    return text.replace(_TEMP_CHECK, "$why = ''")
+
+
 def _trusting_the_git_config(text: str) -> str:
     """``text`` with the elevated run's check of its empty git configuration file answering "trusted",
     for a test whose subject is something else (one counted substitution; nothing is created)."""
@@ -3068,9 +3082,9 @@ def test_as_system_the_strict_rule_is_unchanged(tmp_path: Path) -> None:
     host); since SYSTEM is already trusted, the running account adds nothing to the trusted set.
     Everything under this account's profile is therefore refused (the account owns the profile), so
     the positive case pins a system binary: whoami.exe stands in for uv, is accepted, and fails on
-    the argument ``run`` with its own exit code 1. The managed-Python directory and the empty git
-    configuration file this test hands the run sit in the same profile, so their checks are taken as
-    passed (the uv is the subject; [138]: the git file's check refused the run with 127 before uv was
+    the argument ``run`` with its own exit code 1. The managed-Python directory, the temporary directory
+    and the empty git configuration file this test hands the run sit in the same profile, so their checks
+    are taken as passed (the uv is the subject; [138]: the git file's check refused the run with 127 before uv was
     looked for, rightly, since SYSTEM trusts no account's profile).
     """
     user_sid = _current_user_sid()
@@ -3085,7 +3099,7 @@ def test_as_system_the_strict_rule_is_unchanged(tmp_path: Path) -> None:
         Path(manifest.output_path), tmp_path / "system_stand_in.ps1", elevated="$true", running_sid="S-1-5-18"
     )
     text = without_python_dir_check(runner.read_text(encoding="utf-8"), powershell=True)
-    runner.write_text(_trusting_the_git_config(text), encoding="utf-8")
+    runner.write_text(_trusting_the_temporary_directory(_trusting_the_git_config(text)), encoding="utf-8")
     searched = _run_with_path(tmp_path, runner, path_first=[own])
     assert f"its directory {own} is owned by {user_sid}" in _skip_line(searched, own_uv), searched.stderr
     assert not _skip_line(searched, own_uv).endswith("not root"), searched.stderr
@@ -3956,13 +3970,13 @@ _WINDOWS_PYTHON_REMEDY = (
 @pytest.mark.local_only
 @pytest.mark.os_windows
 @_WINDOWS_ONLY
-def test_an_elevated_run_names_a_network_machine_folder_when_it_refuses_the_git_configuration_file(
+def test_an_elevated_run_names_a_network_machine_folder_when_it_refuses_the_temporary_directory(
     tmp_path: Path,
 ) -> None:
-    """[146]: with the machine folder on a share, the empty git configuration file in it fails the
-    network rule, and the run exits 127 saying the machine folder is on a network share instead of the
-    usual remedy, which would meet the same share on the next run. The folder is a private one reached
-    through this host's own administrative share, so only the network rule refuses it."""
+    """[146]: with the machine folder on a share, the temporary directory in it, the first thing a run
+    makes there, fails the network rule, and the run exits 127 saying the machine folder is on a network
+    share instead of the usual remedy, which would meet the same share on the next run. The folder is a
+    private one reached through this host's own administrative share, so only the network rule refuses it."""
     remote = Path(_admin_share(_private_dir(tmp_path / "remote")))
     entry = tmp_path / "git_global.py"
     entry.write_text(_ENTRY_REPORTING_GIT_GLOBAL)
@@ -3974,10 +3988,10 @@ def test_an_elevated_run_names_a_network_machine_folder_when_it_refuses_the_git_
     unused = {"UV_PYTHON_INSTALL_DIR": str(tmp_path / "unused")}
     result = _run_with_path(tmp_path, runner, path_first=[_UvLocation.directory], env=unused, cwd=_clean_cwd(tmp_path))
     assert result.returncode == 127, result.stdout + result.stderr
-    refused = _empty_git_config(remote)
+    refused = default_uv_cache_dir(remote).parent.parent / "pwshpy-tmp"
     refusal = (
-        f"{_GIT_GLOBAL_REFUSED} {refused}: {_NETWORK_PATH} (an elevated run points GIT_CONFIG_GLOBAL only at an"
-        f" empty file no other account can modify): {_NETWORK_REMEDY}"
+        f"{_TEMP_REFUSED}{refused}: {_NETWORK_PATH} (an elevated run lets uv and git keep temporary files only in"
+        f" a directory no other account can modify): {_NETWORK_REMEDY}"
     )
     assert refusal in result.stderr, result.stderr
     assert "run again elevated" not in result.stderr, result.stderr
@@ -3993,9 +4007,9 @@ def test_an_elevated_run_keeps_the_usual_remedy_for_a_managed_python_directory_l
     """[146]: uv's managed-Python directory below a local machine folder that is a link to a share is
     refused for the link's target, and the run exits 127 naming the usual remedy, not the network one:
     the machine folder itself is local, and removing the link works. The reason line
-    names the link and where it points. A machine folder on a share itself stops at the git
-    configuration file first and gets the network remedy (see
-    test_an_elevated_run_names_a_network_machine_folder_when_it_refuses_the_git_configuration_file); the link
+    names the link and where it points. A machine folder on a share itself stops at the temporary
+    directory first and gets the network remedy (see
+    test_an_elevated_run_names_a_network_machine_folder_when_it_refuses_the_temporary_directory); the link
     and the share's directory are private, so only the network rule refuses them."""
     share = _admin_share(_private_dir(tmp_path / "remote-python"))
     runner, head = _python_runner(tmp_path, elevated="$true")
@@ -4112,13 +4126,12 @@ def _with_local_uv_installer(runner: Path, installer: Path) -> None:
 @pytest.mark.os_windows
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows branch of the uv installation")
 def test_an_elevated_windows_run_keeps_the_installed_uvs_directory_on_path(tmp_path: Path) -> None:
-    """[107]: after the runner installs uv, an elevated Windows run keeps ``.local\\bin`` on the PATH
-    it rebuilds for uv and hands the script, and never names it as left off uv's PATH.
+    """[107]: after the runner installs uv, an elevated Windows run keeps the directory it installed
+    into on the PATH it rebuilds for uv and hands the script, and never names it as left off uv's PATH.
 
     Both are built from the caller's PATH, so a directory joined only to the runner's own PATH is lost
-    to them. A local installer stands in for astral.sh's: it copies this host's uv into the
-    ``.local\\bin`` of a profile only this account, SYSTEM and Administrators can change, so the
-    installed uv passes the elevated trust rule; nothing finds a uv before it runs.
+    to them. A local installer stands in for astral.sh's: it copies this host's uv where UV_INSTALL_DIR
+    says; nothing finds a uv before it runs.
 
     The installer also records its host's own argv: the runner must start it with
     ``-ExecutionPolicy Bypass`` ahead of ``-File``. This module's process-scoped Bypass
@@ -4126,16 +4139,15 @@ def test_an_elevated_windows_run_keeps_the_installed_uvs_directory_on_path(tmp_p
     run without the flag here, but not on a host whose policy refuses a downloaded script.
     """
     profile = _private_dir(tmp_path / "profile")
-    installed = profile / ".local" / "bin"
+    installed = data_home(tmp_path) / "uv" / "bin"
     installer = tmp_path / "local-uv-install.ps1"
     host_argv = tmp_path / "installer-host-argv.json"
     record = (
         f"[IO.File]::WriteAllText({ps_literal(host_argv)},"
         " (ConvertTo-Json -Compress -InputObject @([Environment]::GetCommandLineArgs())))"
     )
-    make_dir = f"New-Item -ItemType Directory -Force -Path {ps_literal(installed)} | Out-Null"
-    source, target = ps_literal(_UvLocation.directory / "uv.exe"), ps_literal(installed / "uv.exe")
-    copy_uv = f"Copy-Item -LiteralPath {source} -Destination {target}"
+    make_dir = "New-Item -ItemType Directory -Force -Path $env:UV_INSTALL_DIR | Out-Null"
+    copy_uv = f"Copy-Item -LiteralPath {ps_literal(_UvLocation.directory / 'uv.exe')} -Destination $env:UV_INSTALL_DIR"
     # With a BOM, so Windows PowerShell 5.1 and pwsh 7 both read a non-ASCII path in it as UTF-8.
     installer.write_text(f"{record}\n{make_dir}\n{copy_uv}\n", encoding="utf-8-sig")
     runner, _ = _path_runner(tmp_path, elevated="$true")
@@ -5583,6 +5595,9 @@ def test_an_elevated_run_refuses_a_uv_cache_another_account_can_modify(tmp_path:
     open deeper than the buckets: the check does not reach it (an account's cache holds hundreds of
     thousands of entries)."""
     runner, head = _python_runner(tmp_path, elevated="$true", judge_uv_cache=True)
+    if sys.platform == "win32":
+        # The temporary directory is in the same folder and judged before the uv cache.
+        runner.write_text(_trusting_the_temporary_directory(runner.read_text(encoding="utf-8")), encoding="utf-8")
     opened = _open_uv_cache_layout(tmp_path, where)
     uv_cache = default_uv_cache_dir(tmp_path)
     environment = managed_python_env(tmp_path, managed=None)
@@ -6286,6 +6301,10 @@ class _WindowsFolders(NamedTuple):
         }
 
 
+#: The refusal of a temporary directory another account could change or read.
+_TEMP_REFUSED = "pwshpy: refusing the temporary directory "
+
+
 def _windows_folders(tmp_path: Path) -> _WindowsFolders:
     drive = _private_dir(tmp_path / "drive")
     _icacls(drive, "/grant", "*S-1-5-11:(AD)")
@@ -6304,11 +6323,12 @@ def _known_folder_runner(
     elevated: str = "$true",
     source: str = _ENTRY_REPORTING_MACHINE_FOLDER,
     with_packages: list[str] | None = None,
+    min_uv: str = "none",
 ) -> tuple[Path, str]:
     """A runner judging everything itself, told ``folders`` as Windows' known folders, and its cache key."""
     entry = tmp_path / "machine.py"
     entry.write_text(source, encoding="utf-8")
-    manifest = pack_script(entry, options=PackOptions(with_packages=with_packages or []))
+    manifest = pack_script(entry, options=PackOptions(with_packages=with_packages or [], min_uv=min_uv))
     runner = _elevation_stand_in(
         Path(manifest.output_path),
         tmp_path / "machine_stand_in.ps1",
@@ -6453,7 +6473,7 @@ def test_an_elevated_run_refuses_a_machine_folder_another_account_made_or_may_ch
 def test_an_elevated_run_creates_no_machine_folder_below_a_linked_common_files(tmp_path: Path) -> None:
     """[131]: the directory above the machine folder is judged before the folder is made in it, so a
     junction there to a directory another group may modify gets nothing created at its target. The pack
-    cache is named, so the empty git configuration file is the first thing that needs the folder."""
+    cache is named, so the run's temporary directory is the first thing that needs the folder."""
     folders = _windows_folders(tmp_path)
     opened = _user_writable_dir(tmp_path / "open", sid=_SID_ANOTHER_GROUP)
     folders.common_files.rmdir()
@@ -6461,7 +6481,7 @@ def test_an_elevated_run_creates_no_machine_folder_below_a_linked_common_files(t
     runner, _ = _known_folder_runner(tmp_path, folders)
     result = _run_machine(tmp_path, runner, folders, pack_cache=_private_dir(tmp_path / "named-cache"))
     assert result.returncode == 127, result.stdout + result.stderr
-    assert f"{_GIT_GLOBAL_REFUSED} {folders.machine / 'empty.gitconfig'}: " in result.stderr, result.stderr
+    assert f"{_TEMP_REFUSED}{folders.machine / 'pwshpy-tmp'}: " in result.stderr, result.stderr
     assert list(opened.iterdir()) == [], "the runner created its folder at the junction's target"
 
 
@@ -6520,7 +6540,8 @@ _ADMIN_SIDS = frozenset({_SID_SYSTEM[1:], _SID_ADMINISTRATORS[1:]})
 def test_an_elevated_run_lets_only_administrators_read_what_it_caches(tmp_path: Path, closed: bool) -> None:
     """The unpacked script and uv's cache (its wheels, git checkouts and script environments) can hold
     what no other account may read, and the machine folder lets Users read, as Program Files does. So
-    the two cache directories, and everything in them, name SYSTEM and Administrators alone. The folder
+    the two cache directories, and everything in them, name SYSTEM and Administrators alone, as does the
+    directory uv and git keep their temporary files in. The folder
     itself stays readable (uv's managed Pythons and the empty git configuration file hold nothing
     private), which also shows that the read access was there to inherit. Nothing else is made in it.
 
@@ -6544,8 +6565,11 @@ def test_an_elevated_run_lets_only_administrators_read_what_it_caches(tmp_path: 
         assert entries[0].protected and entries[0].owner == _SID_ADMINISTRATORS[1:], entries[0]
         assert any(Path(entry.path).name == inside for entry in entries), entries
         assert [entry for entry in entries if entry.sids != _ADMIN_SIDS or entry.owner not in _ADMIN_SIDS] == []
+    temp, *left = _access_below(tmp_path, machine / "pwshpy-tmp")
+    assert temp.protected and temp.owner == _SID_ADMINISTRATORS[1:] and temp.sids == _ADMIN_SIDS, temp
+    assert [entry for entry in left if entry.sids != _ADMIN_SIDS] == [], left
     assert (_SID_USERS[1:] in _access_below(tmp_path, machine)[0].sids) is not closed
-    assert sorted(path.name for path in machine.iterdir()) == ["empty.gitconfig", "pwshpy-pack", "uv"]
+    assert sorted(path.name for path in machine.iterdir()) == ["empty.gitconfig", "pwshpy-pack", "pwshpy-tmp", "uv"]
     assert sorted(path.name for path in (machine / "uv").iterdir()) == ["cache", "python"]
 
 
@@ -6555,16 +6579,20 @@ def test_an_elevated_run_lets_only_administrators_read_what_it_caches(tmp_path: 
 @pytest.mark.parametrize("found", ["readable", "link-to-a-private-directory", "private-control"])
 @pytest.mark.parametrize(
     ("cache", "refusal"),
-    [("pwshpy-pack", "pwshpy: refusing the cache directory "), ("uv/cache", "pwshpy: refusing uv's cache directory ")],
-    ids=["pack-cache", "uv-cache"],
+    [
+        ("pwshpy-pack", "pwshpy: refusing the cache directory "),
+        ("uv/cache", "pwshpy: refusing uv's cache directory "),
+        ("pwshpy-tmp", _TEMP_REFUSED),
+    ],
+    ids=["pack-cache", "uv-cache", "temporary"],
 )
 def test_an_elevated_run_refuses_a_cache_directory_other_accounts_can_read(
     tmp_path: Path, cache: str, refusal: str, found: str
 ) -> None:
     """A cache directory that is there already and lets another account read it (an administrator's mkdir,
     which inherits the read access of Program Files) ends the run with 127 before anything is written in
-    it, naming the account and the remedy; so does a link in its place, whatever it points to. The
-    control, one only SYSTEM and Administrators can enter, is used."""
+    it, naming the account and the remedy; so does a link in its place, whatever it points to, and so does
+    the temporary directory. The control, one only SYSTEM and Administrators can enter, is used."""
     folders = _windows_folders(tmp_path)
     marker = tmp_path / "ran.marker"
     runner, _ = _known_folder_runner(tmp_path, folders, source=f"open({str(marker)!r}, 'w').close()\n")
@@ -6581,7 +6609,10 @@ def test_an_elevated_run_refuses_a_cache_directory_other_accounts_can_read(
     result = _run_machine(tmp_path, runner, folders)
     if found == "private-control":
         assert f"{refusal}{directory}: " not in result.stderr, result.stderr
-        assert list(directory.iterdir()), result.stdout + result.stderr
+        if cache == "pwshpy-tmp":
+            assert f"pwshpy: setting TEMP={directory}: " in result.stderr, result.stderr
+        else:
+            assert list(directory.iterdir()), result.stdout + result.stderr
         return
     assert result.returncode == 127, result.stdout + result.stderr
     line = next((line for line in result.stderr.splitlines() if f"{refusal}{directory}: " in line), "")
@@ -6589,6 +6620,368 @@ def test_an_elevated_run_refuses_a_cache_directory_other_accounts_can_read(
     assert re.search(reason, line) and "remove it and run again elevated" in line, result.stderr
     assert list(target.iterdir()) == [], "the elevated run wrote where another account can read"
     assert not marker.exists()
+
+
+# --- Windows: an elevated run installs and updates uv in the machine folder --------------------------------
+# uv's installer puts uv into <profile>\.local\bin, unpacks it below TEMP first and writes the receipt that
+# `uv self update` follows into LOCALAPPDATA: three folders another account may be able to change.
+
+#: The packed script under test: prints the uv that started it, its temporary directory and the uv on PATH.
+_ENTRY_REPORTING_UV_AND_TEMP = """import os
+import shutil
+
+print("uv:" + (os.environ.get("PWSHPY_TEST_UV") or os.environ.get("UV") or ""))
+print("temp:" + "|".join(os.environ.get(name, "") for name in ("TEMP", "TMP", "TMPDIR")))
+print("which:" + (shutil.which("uv") or ""))
+print("caller:" + "|".join(name for name in os.environ if name.startswith("PWSHPY_PACK_CALLER")))
+"""
+
+#: A local stand-in for uv's Windows installer (read in uv 0.14's): it unpacks uv below TEMP, copies it from
+#: there to UV_INSTALL_DIR or, without one, <profile>\.local\bin, leaves the archive in TEMP and writes the
+#: receipt below XDG_CONFIG_HOME or LOCALAPPDATA. It records its own path and the environment it got.
+_UV_INSTALLER_STAND_IN = r"""$record = @{ script = $PSCommandPath; temp = [IO.Path]::GetTempPath() }
+foreach ($name in 'PATH', 'UV_INSTALL_DIR', 'UV_NO_MODIFY_PATH', 'UV_UNMANAGED_INSTALL', 'XDG_CONFIG_HOME') {
+    $record[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+[IO.File]::WriteAllText(@RECORD@, (ConvertTo-Json -Compress -InputObject $record))
+$unpacked = Join-Path ([IO.Path]::GetTempPath()) 'unpacked'
+New-Item -ItemType Directory -Force -Path $unpacked | Out-Null
+Copy-Item -LiteralPath @UV@ -Destination (Join-Path $unpacked 'uv.exe')
+$target = $env:UV_INSTALL_DIR
+if (-not $target) { $target = Join-Path $env:USERPROFILE '.local\bin' }
+New-Item -ItemType Directory -Force -Path $target | Out-Null
+Copy-Item -LiteralPath (Join-Path $unpacked 'uv.exe') -Destination $target -Force
+$receipts = $env:XDG_CONFIG_HOME
+if (-not $receipts) { $receipts = $env:LOCALAPPDATA }
+New-Item -ItemType Directory -Force -Path (Join-Path $receipts 'uv') | Out-Null
+[IO.File]::WriteAllText((Join-Path $receipts 'uv\uv-receipt.json'), 'written by the installer')
+Write-Output "everything's installed!"
+"""
+
+#: A uv.exe that records each call with its environment, answers --version and self update itself and hands
+#: every other call to the real uv, naming itself to the script. Only an .exe is found in an install folder.
+_UV_EXE_SOURCE = r"""using System;
+using System.Collections;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+
+static class StandIn {
+    static int Main(string[] args) {
+        string self = Process.GetCurrentProcess().MainModule.FileName;
+        string updated = Path.Combine(Path.GetDirectoryName(self), "updated");
+        StringBuilder call = new StringBuilder("call:" + String.Join(" ", args) + "\n");
+        foreach (DictionaryEntry item in Environment.GetEnvironmentVariables()) {
+            call.Append("env:" + item.Key + "=" + item.Value + "\n");
+        }
+        File.AppendAllText(self + ".calls", call.ToString());
+        if (args.Length > 0 && args[0] == "--version") {
+            Console.WriteLine("uv " + (File.Exists(updated) ? "@NEW@" : "@OLD@") + " (stand-in)");
+            return 0;
+        }
+        if (args.Length > 1 && args[0] == "self" && args[1] == "update") {
+            // As the real one starts it: no -File, so PowerShell reads the path as a command. TEMP as it is,
+            // since GetTempPath writes a short name out in .NET, which the real one's does not.
+            string installer = Path.Combine(Environment.GetEnvironmentVariable("TEMP"), "installer.ps1");
+            File.WriteAllText(installer, "exit 0");
+            ProcessStartInfo step = new ProcessStartInfo("powershell", "-ExecutionPolicy ByPass \"" + installer + "\"");
+            step.UseShellExecute = false;
+            step.EnvironmentVariables.Remove("PSModulePath");
+            using (Process child = Process.Start(step)) { child.WaitForExit(); if (child.ExitCode != 0) return 2; }
+            File.WriteAllText(updated, "");
+            Console.Error.WriteLine("success: Upgraded uv");
+            return 0;
+        }
+        string line = Environment.CommandLine;
+        int end = line.StartsWith("\"") ? line.IndexOf('"', 1) + 1 : (line + " ").IndexOf(' ');
+        ProcessStartInfo start = new ProcessStartInfo(@"@REAL@", line.Substring(end).TrimStart());
+        start.UseShellExecute = false;
+        start.EnvironmentVariables["PWSHPY_TEST_UV"] = self;
+        using (Process child = Process.Start(start)) { child.WaitForExit(); return child.ExitCode; }
+    }
+}
+"""
+
+
+def _uv_exe_stand_in(directory: Path, *, version: str, updates_to: str) -> Path:
+    """A compiled ``uv.exe`` in ``directory`` (:data:`_UV_EXE_SOURCE`), by the C# compiler Windows ships."""
+    compiler = Path(os.environ["SYSTEMROOT"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+    if not compiler.is_file():
+        pytest.skip(f"no C# compiler at {compiler}")
+    directory.mkdir(parents=True, exist_ok=True)
+    source = directory / "stand_in.cs"
+    text = _UV_EXE_SOURCE.replace("@NEW@", updates_to).replace("@OLD@", version)
+    source.write_text(text.replace("@REAL@", str(_UvLocation.directory / "uv.exe")), encoding="utf-8-sig")
+    uv = directory / "uv.exe"
+    built = subprocess.run(  # noqa: S603 - fixed argv, the compiler at its system path
+        [str(compiler), "/nologo", f"/out:{uv}", str(source)], capture_output=True, text=True, check=False
+    )
+    assert built.returncode == 0 and uv.is_file(), built.stdout + built.stderr
+    source.unlink()
+    return uv
+
+
+def _exe_calls(uv: Path) -> list[tuple[str, dict[str, str]]]:
+    """Every call to a :func:`_uv_exe_stand_in`: its arguments and its environment, names upper-cased."""
+    record = Path(f"{uv}.calls")
+    calls: list[tuple[str, dict[str, str]]] = []
+    for line in record.read_text(encoding="utf-8").splitlines() if record.exists() else []:
+        if line.startswith("call:"):
+            calls.append((line[5:], {}))
+        elif line.startswith("env:"):
+            name, _, value = line[4:].partition("=")
+            calls[-1][1][name.upper()] = value
+    return calls
+
+
+class _InstallRun(NamedTuple):
+    """One PC whose profile another group may modify, and a runner whose uv installer is a local stand-in."""
+
+    folders: _WindowsFolders
+    runner: Path
+    record: Path
+
+    @property
+    def profile(self) -> Path:
+        return self.folders.local.parent.parent
+
+    @property
+    def caller_temp(self) -> Path:
+        return self.folders.local / "Temp"
+
+    @property
+    def machine_uv(self) -> Path:
+        return self.folders.machine / "uv" / "bin" / "uv.exe"
+
+    @property
+    def private_temp(self) -> Path:
+        return self.folders.machine / "pwshpy-tmp"
+
+    def installed(self) -> dict[str, str | None]:
+        """What the installer recorded of its run; it must have run."""
+        assert self.record.is_file(), "uv's installer did not run"
+        return cast("dict[str, str | None]", json.loads(self.record.read_text(encoding="utf-8-sig")))
+
+    def run(self, tmp_path: Path, *path_first: Path, **env: str) -> subprocess.CompletedProcess[str]:
+        """Run elevated with ``path_first`` and System32 as the whole PATH and the profile as the caller's."""
+        environment = {
+            **self.folders.environment(),
+            "USERPROFILE": str(self.profile),
+            "XDG_BIN_HOME": str(tmp_path / "no-uv-here"),
+            "TEMP": str(self.caller_temp),
+            "TMP": str(self.caller_temp),
+            **env,
+        }
+        return _run_with_path(
+            tmp_path,
+            self.runner,
+            path_first=[*path_first, Path(os.environ["SYSTEMROOT"]) / "System32"],
+            env=environment,
+            cwd=_clean_cwd(tmp_path),
+            inherit_path=False,
+            install_uv=True,
+        )
+
+
+def _install_run(tmp_path: Path, *, installs: Path, min_uv: str = "none") -> _InstallRun:
+    folders = _windows_folders(tmp_path)
+    (folders.machine / "uv").mkdir(parents=True)
+    (folders.machine / "uv" / "python").symlink_to(_needs_managed_python(), target_is_directory=True)
+    runner, _ = _known_folder_runner(tmp_path, folders, source=_ENTRY_REPORTING_UV_AND_TEMP, min_uv=min_uv)
+    record = tmp_path / "installer-ran.json"
+    installer = tmp_path / "local-uv-install.ps1"
+    text = _UV_INSTALLER_STAND_IN.replace("@RECORD@", ps_literal(record)).replace("@UV@", ps_literal(installs))
+    installer.write_text(text, encoding="utf-8-sig")
+    _with_local_uv_installer(runner, installer)
+    arranged = _InstallRun(folders, runner, record)
+    arranged.caller_temp.mkdir()
+    return arranged
+
+
+def _reported(result: subprocess.CompletedProcess[str], what: str) -> str:
+    """The value the packed script printed as ``<what>:<value>``."""
+    values = [line.partition(":")[2] for line in result.stdout.splitlines() if line.startswith(f"{what}:")]
+    assert len(values) == 1, result.stdout + result.stderr
+    return values[0]
+
+
+def _below(path: str | None, directory: Path) -> bool:
+    return path is not None and Path(path).is_relative_to(directory)
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_installs_uv_in_the_machine_folder_when_the_profiles_cannot_be_trusted(tmp_path: Path) -> None:
+    """A PC whose only uv is in a profile another group may modify could never finish an elevated run: that
+    uv was refused, and the one the installer put beside it too. The run now skips it with a line, installs
+    uv into the machine folder and finishes with it; the next run finds it there and installs nothing.
+    The account's PATH and its own uv's receipt are left alone, and the script gets the caller's TEMP back."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe")
+    planted = _copy_uv(_user_writable_dir(arranged.profile / ".local" / "bin", sid=_SID_ANOTHER_GROUP))
+    receipt = arranged.folders.local / "uv" / "uv-receipt.json"
+    receipt.parent.mkdir()
+    receipt.write_text("the profile uv's own", encoding="utf-8")
+    result = arranged.run(tmp_path, planted.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _skip_line(result, planted), result.stderr
+    assert _same(Path(_reported(result, "uv")), arranged.machine_uv), result.stdout + result.stderr
+    assert f"installing it in {arranged.machine_uv.parent} from https://astral.sh/uv" in result.stdout, result.stdout
+    installed = arranged.installed()
+    assert installed["UV_INSTALL_DIR"] == str(arranged.machine_uv.parent), installed
+    assert installed["UV_NO_MODIFY_PATH"] == "1", installed
+    assert receipt.read_text(encoding="utf-8") == "the profile uv's own"
+    assert (arranged.folders.machine / "uv" / "uv-receipt.json").is_file()
+    arranged.record.unlink()
+    again = arranged.run(tmp_path, planted.parent)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert not arranged.record.exists(), "the second run installed uv again"
+    for run in (result, again):
+        assert _same(Path(_reported(run, "uv")), arranged.machine_uv), run.stdout + run.stderr
+        assert _reported(run, "temp") == f"{arranged.caller_temp}|{arranged.caller_temp}|", run.stdout
+        assert _same(Path(_reported(run, "which")), arranged.machine_uv), run.stdout
+        assert _reported(run, "caller") == "", run.stdout
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_never_puts_uvs_installer_in_the_callers_temp(tmp_path: Path) -> None:
+    """uv's installer was downloaded to the caller's TEMP and unpacked uv.exe there before copying it,
+    where another account could swap either before it ran elevated. Both are in a directory of the run's
+    own, which only administrators can reach and which is gone afterwards."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe")
+    result = arranged.run(tmp_path)
+    installed = arranged.installed()
+    assert _below(installed["script"], arranged.private_temp), installed
+    assert _below(installed["temp"], arranged.private_temp), installed
+    assert list(arranged.private_temp.iterdir()) == [], "the installer or what it unpacked was left behind"
+    assert not [path for path in arranged.caller_temp.iterdir() if "uv" in path.name or path.name == "unpacked"]
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_lets_uv_keep_temporary_files_only_where_administrators_can_reach(tmp_path: Path) -> None:
+    """uv, git and a package's build backend unpack and run programs in TEMP, the caller's profile folder,
+    which another account may be able to change. Every uv call of an elevated run gets the private one."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe")
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    result = arranged.run(tmp_path, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _exe_calls(uv)
+    assert [call for call, _ in calls if call.startswith("run ")], calls
+    for call, env in calls:
+        assert {env.get(name) for name in ("TEMP", "TMP", "TMPDIR")} == {str(arranged.private_temp)}, call
+    assert _reported(result, "temp") == f"{arranged.caller_temp}|{arranged.caller_temp}|", result.stdout
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("where", ["machine-folder", "a-folder-of-the-accounts-own"])
+def test_an_elevated_run_updates_uv_by_a_receipt_no_other_account_can_change(tmp_path: Path, where: str) -> None:
+    """`uv self update` downloads and runs what its receipt names, unpacks it below TEMP and starts the installer as a
+    bare `powershell` looked up on PATH, with its path unquoted: TEMP is named by its short name, since the
+    machine folder is below Program Files and PowerShell ends a command at a space. For a uv in the machine
+    folder the receipt there is the one named to uv, never the one in LOCALAPPDATA another group may modify; for
+    one the account installed elsewhere it is its own. TEMP is private, and PATH holds Windows' own directories
+    only."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
+    if where == "machine-folder":
+        directory, receipts = arranged.machine_uv.parent, arranged.folders.machine / "uv"
+        planted = arranged.folders.local / "uv"
+        planted.mkdir()
+        (planted / "uv-receipt.json").write_text("another account's", encoding="utf-8")
+        config = tmp_path / "no-config-here"
+        path_first: list[Path] = []
+    else:
+        directory = _private_dir(tmp_path / "own") / "bin"
+        config = _private_dir(tmp_path / "config")
+        receipts = config / "uv"
+        receipts.mkdir()
+        path_first = [directory]
+    (receipts / "uv-receipt.json").write_text("its own", encoding="utf-8")
+    uv = _uv_exe_stand_in(directory, version=_OLD_UV, updates_to=_CURRENT_UV)
+    result = arranged.run(tmp_path, *path_first, XDG_CONFIG_HOME=str(config), AXOUPDATER_CONFIG_WORKING_DIR="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"pwshpy: uv self update brought the uv at {uv} from {_OLD_UV} to {_CURRENT_UV}" in result.stderr
+    [update] = [env for call, env in _exe_calls(uv) if call == "self update"]
+    assert update["AXOUPDATER_CONFIG_PATH"] == str(receipts), update
+    assert "AXOUPDATER_CONFIG_WORKING_DIR" not in update, update
+    assert update["XDG_CONFIG_HOME"] == str(receipts.parent), update
+    assert Path(update["TEMP"]).parent.samefile(arranged.private_temp) and update["TMP"] == update["TEMP"], update
+    windows = Path(os.environ["SYSTEMROOT"])
+    outside = [
+        entry for entry in update["PATH"].split(os.pathsep) if not _below(entry.lower(), Path(str(windows).lower()))
+    ]
+    assert outside == [] and shutil.which("powershell", path=update["PATH"]) is not None, update["PATH"]
+    assert list(arranged.private_temp.iterdir()) == [], "the update's directory was left behind"
+    [last] = [env for call, env in _exe_calls(uv) if call.startswith("run ")]
+    assert last["XDG_CONFIG_HOME"] == str(config) and "AXOUPDATER_CONFIG_PATH" not in last, last
+    assert not arranged.record.exists(), "the runner ran uv's installer"
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_replaces_an_old_uv_where_windows_keeps_no_short_names(tmp_path: Path) -> None:
+    """A volume with 8.3 names switched off has no name without a space for the private temporary directory,
+    so `uv self update` could only fail. It is not run, one line says why, and an old uv in the machine
+    folder is replaced by uv's installer, which the runner starts with its path quoted."""
+    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
+    old = _uv_exe_stand_in(arranged.machine_uv.parent, version=_OLD_UV, updates_to=_CURRENT_UV)
+    fsutil = str(Path(os.environ["SYSTEMROOT"]) / "System32" / "fsutil.exe")
+    removed = subprocess.run(  # noqa: S603 - fixed argv, fsutil at its system path
+        [fsutil, "file", "setshortname", str(arranged.folders.machine.parent), ""], capture_output=True, check=False
+    )
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    result = arranged.run(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "self update" not in [call for call, _ in _exe_calls(old)], _exe_calls(old)
+    refused = f"uv self update was not run (it cannot start its installer from {arranged.private_temp}, "
+    assert refused in result.stderr, result.stderr
+    assert arranged.installed()["UV_INSTALL_DIR"] == str(arranged.machine_uv.parent)
+    assert _same(Path(_reported(result, "uv")), arranged.machine_uv), result.stdout + result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_never_updates_uv_by_a_receipt_another_group_may_modify(tmp_path: Path) -> None:
+    """A trusted uv whose receipt is in a LOCALAPPDATA another group may modify: that group could name the
+    repository the update downloads and runs elevated. The update is not run, one line says why, and the
+    uv, older than the packed minimum, gives way to one installed into the machine folder."""
+    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
+    old = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_OLD_UV, updates_to=_CURRENT_UV)
+    receipt = arranged.folders.local / "uv" / "uv-receipt.json"
+    receipt.parent.mkdir()
+    receipt.write_text("another account's", encoding="utf-8")
+    result = arranged.run(tmp_path, old.parent, XDG_CONFIG_HOME="")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "self update" not in [call for call, _ in _exe_calls(old)], _exe_calls(old)
+    refused = f"uv self update was not run (its install receipt {receipt}: "
+    [line] = [line for line in result.stderr.splitlines() if refused in line]
+    assert f"lets {_SID_ANOTHER_GROUP} change it" in line and "installing a current uv" in line, line
+    assert arranged.installed()["UV_INSTALL_DIR"] == str(arranged.machine_uv.parent)
+    assert _same(Path(_reported(result, "uv")), arranged.machine_uv), result.stdout + result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_installs_no_uv_where_another_group_may_modify_it(tmp_path: Path) -> None:
+    """The install directory is judged before the installer is downloaded: one another group may modify
+    ends the run with 127 naming it, and nothing is written there."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe")
+    opened = _user_writable_dir(arranged.machine_uv.parent, sid=_SID_ANOTHER_GROUP)
+    result = arranged.run(tmp_path)
+    assert result.returncode == 127, result.stdout + result.stderr
+    assert f"pwshpy: refusing to install uv in {opened}: " in result.stderr, result.stderr
+    assert not arranged.record.exists() and list(opened.iterdir()) == [], result.stderr
 
 
 #: The comment above the runner's own create of its empty git configuration file.

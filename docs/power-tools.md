@@ -412,22 +412,22 @@ records none and says so on stderr. The runner compares the uv it found with tha
 number, reading the leading `X.Y.Z` of `uv --version` (a build suffix such as `+3` or `-rc.1` does
 not count). When the uv it found first is older than the minimum, the runner first looks for one
 that is not, further on `PATH` and in the folders uv's installer uses (in an elevated run also
-passing the trust rule below), and takes that one without a line: an old uv early on `PATH` that
-cannot update itself (a `uv.exe` copied by hand into a machine-wide folder) then no longer makes every
-start install uv again. Before it compares, the runner runs `uv self update` once on the uv it took, at
-every start, so a uv that already meets the minimum still gets uv's fixes. That costs a network round trip
-per start; an update that changes nothing writes nothing, one that does writes `pwshpy: uv self
-update brought the uv at <path> from <old> to <new>`, and a failed one (a uv a package manager
-installed refuses it, a machine without internet fails it) writes `pwshpy: uv self update failed
-(...) for the uv at <path>; running it as uv <version>` when that uv still meets the minimum. A uv
-that is then older, or whose version it cannot read, gets one `pwshpy: uv <version> at <path> is
-older than <min>, the oldest uv this script runs with; ...` line, and the runner runs uv's installer,
-as when no uv is found, and runs the script with the first uv of the minimum or later the search
-then finds (in an elevated run also passing the trust rule below); without one the run stops with
-exit code 127, naming the version found, the minimum and the remedy. A uv the installer has just put
-there is not updated again. `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` changes nothing about
-uv: no update, a uv at or above the minimum runs (also one found further on, as above), an older one
-stops the run with 127. A
+passing the trust rule below, and on Windows in the machine folder it installs uv into), and takes
+that one without a line: an old uv early on `PATH` that cannot update itself (a `uv.exe` copied by
+hand into a machine-wide folder) then no longer makes every start install uv again. Before it
+compares, the runner runs `uv self update` once on the uv it took, at every start, so a uv that
+already meets the minimum still gets uv's fixes. That costs a network round trip per start; an
+update that changes nothing writes nothing, one that does writes `pwshpy: uv self update brought the
+uv at <path> from <old> to <new>`, and a failed one (a uv a package manager installed refuses it, a
+machine without internet fails it) writes `pwshpy: uv self update failed (...) for the uv at <path>;
+running it as uv <version>` when that uv still meets the minimum. A uv that is then older, or whose
+version it cannot read, gets one `pwshpy: uv <version> at <path> is older than <min>, the oldest uv
+this script runs with; ...` line, and the runner runs uv's installer, as when no uv is found, and
+runs the script with the first uv of the minimum or later the search then finds (in an elevated run
+also passing the trust rule below); without one the run stops with exit code 127, naming the version
+found, the minimum and the remedy. A uv the installer has just put there is not updated again.
+`-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` changes nothing about uv: no update, a uv at or
+above the minimum runs (also one found further on, as above), an older one stops the run with 127. A
 `-PwshPyUv` / `--pwshpy-uv` path is used as given; a runner with no minimum never asks uv's version
 and never updates it.
 
@@ -630,40 +630,62 @@ Details worth knowing:
   added beyond the caller's own `PATH`. The two variables that carry it over (`PWSHPY_PACK_PATH`,
   `PWSHPY_PACK_UV_PATH`) are removed before the script starts. Not elevated, nothing changes: uv and
   the script get the caller's `PATH` as it is.
-- **Elevated on Windows, everything a run keeps is in one machine folder.**
-  `<Program Files>\Common Files\pwshpy`, taken from the Common Files known folder (never the
-  `CommonProgramFiles` variable, which the caller can set), holds the unpacked payload
-  (`pwshpy-pack\<key>`), uv's cache (`uv\cache`), uv's managed Pythons (`uv\python`) and the empty
-  git configuration file (`empty.gitconfig`). It is shared by every elevated run on the PC,
-  whichever administrator (or SYSTEM) starts it, as a root run on POSIX uses root's own home. A
-  standard user can create nothing in Program Files, so the folder cannot be planted before the
-  first elevated run, which creates it; it inherits the permissions there, so only SYSTEM and
-  Administrators may change it. The next item says who may read what.
-  The running account's profile is not used, because another account may be able to change it:
-  an app can grant a group of its own write access to `AppData` and grant it again whenever it is
-  taken away, and the check below then refuses every elevated run. That check is the same as before
-  and is applied to the machine folder too: one another account owns or may change is refused with
-  exit code 127, never taken over or repaired. A run that is not elevated keeps using the profile
-  (`%LOCALAPPDATA%\pwshpy-pack`, uv's own defaults), so a PC where both happen has a second managed
-  Python and uv cache. An administrator can delete the folder to free the space; the next elevated
-  run creates it again. It is in `Common Files` because the check also judges the folder that holds
-  the one it creates in: for `Program Files` that is the drive's root, where every signed-in account
-  may create folders. `PWSHPY_PACK_CACHE` still decides where the payload unpacks. The uv that runs,
-  and the account's temporary folder, are not moved.
+- **Elevated on Windows, everything a run keeps is in one machine folder.** `<Program Files>\Common
+  Files\pwshpy`, taken from the Common Files known folder (never the `CommonProgramFiles` variable,
+  which the caller can set), holds the unpacked payload (`pwshpy-pack\<key>`), uv's cache
+  (`uv\cache`), uv's managed Pythons (`uv\python`), the uv the run installs when it finds none it
+  trusts (`uv\bin`), temporary files (`pwshpy-tmp`) and the empty git configuration file
+  (`empty.gitconfig`). It is shared by every elevated run on the PC, whichever administrator (or
+  SYSTEM) starts it, as a root run on POSIX uses root's own home. A standard user can create nothing
+  in Program Files, so the folder cannot be planted before the first elevated run, which creates it;
+  it inherits the permissions there, so only SYSTEM and Administrators may change it. The next item
+  says who may read what. The running account's profile is not used, because another account may be
+  able to change it: an app can grant a group of its own write access to `AppData` and grant it
+  again whenever it is taken away, and the check below then refuses every elevated run. That check
+  is the same as before and is applied to the machine folder too: one another account owns or may
+  change is refused with exit code 127, never taken over or repaired. A run that is not elevated
+  keeps using the profile (`%LOCALAPPDATA%\pwshpy-pack`, uv's own defaults), so a PC where both
+  happen has a second managed Python and uv cache. An administrator can delete the folder to free
+  the space; the next elevated run creates it again. It is in `Common Files` because the check also
+  judges the folder that holds the one it creates in: for `Program Files` that is the drive's root,
+  where every signed-in account may create folders. `PWSHPY_PACK_CACHE` still decides where the
+  payload unpacks.
+- **Elevated on Windows, uv is installed and updated there too.** A uv in the profile that passes
+  the check above still runs. One that does not is skipped with its `pwshpy: skipping uv at` line,
+  and when no other is found the run installs uv into `<Program Files>\Common Files\pwshpy\uv\bin`
+  instead of `%USERPROFILE%\.local\bin`, where the same account could change it again. uv's
+  installer is told so by `UV_INSTALL_DIR`, and by `UV_NO_MODIFY_PATH` to leave your `PATH` as it
+  is; every later elevated run finds that uv by itself, and puts its folder in front of the `PATH`
+  the script gets. The install receipt, by which `uv self update` knows where an update comes from,
+  is in the `uv` folder beside it, so the one of a uv in your profile stays valid. An elevated run
+  follows a receipt only when no other account can modify it: otherwise it writes `pwshpy: uv
+  self update was not run (its install receipt <path>: ...)`, and runs that uv as it is or, when it
+  is older than the packed minimum, installs one in the machine folder. The same line and outcome
+  follow on a volume with short (8.3) file names switched off: `uv self update` cannot start its
+  installer from a path with a space, as every one below `Program Files` has, and the runner names
+  that folder to it by its short name.
+- **Elevated on Windows, temporary files are private.** uv's installer unpacks the new `uv.exe` in
+  `TEMP` before it copies it, and uv, git and a package's build backend may run programs from there,
+  while the profile's `Temp` is a folder another account may be able to change. So `TEMP`, `TMP` and
+  `TMPDIR` name `<Program Files>\Common Files\pwshpy\pwshpy-tmp` for all of them (`pwshpy: setting
+  TEMP=<dir>` on stderr), as a root run on POSIX has a private one below root's home. The script gets
+  your own values back. The `.out`, `.err` and `.note` files `-PwshPyElevate` prints the elevated
+  output from stay in your `Temp`: the elevated run only writes them and reads nothing from there.
 - **What an elevated run caches on Windows, only SYSTEM and Administrators can read.** An unpacked
   script, a private wheel or a git checkout may hold what no other account should see, and every
-  user can read what inherits the permissions of `Program Files`. So the run creates `pwshpy-pack`
-  and `uv\cache` closed to every other account from the first moment: owned by Administrators, with
-  a permission list that inherits nothing and names those two alone. One that is there already and
-  names another account (an administrator's own `mkdir`, for example), or is a link, is refused with
-  exit code 127 before anything is written in it. It is not repaired, because its content may have
-  been read already and an entry below it may carry a grant of its own: remove it and run again
-  elevated. Standard users can read the rest, uv's managed Pythons and the empty git configuration
-  file, which hold nothing private. A program the script starts *without* the administrator rights
-  counts as another account here: it can run the managed Python, but not `sys.executable` of a
-  script with dependencies (that `python.exe` is in uv's cache), and it cannot open the script's own
-  files. Give it a copy of what it needs in a folder it can read. A directory `PWSHPY_PACK_CACHE`
-  names is yours: the run checks who can change it, not who can read it.
+  user can read what inherits the permissions of `Program Files`. So the run creates `pwshpy-pack`,
+  `uv\cache` and `pwshpy-tmp` closed to every other account from the first moment: owned by
+  Administrators, with a permission list that inherits nothing and names those two alone. One that
+  is there already and names another account (an administrator's own `mkdir`, for example), or is a
+  link, is refused with exit code 127 before anything is written in it. It is not repaired, because
+  its content may have been read already and an entry below it may carry a grant of its own: remove
+  it and run again elevated. Standard users can read the rest, uv, its install receipt and managed
+  Pythons and the empty git configuration file, which hold nothing private. A program the script
+  starts *without* the administrator rights counts as another account here: it can run the managed
+  Python, but not `sys.executable` of a script with dependencies (that `python.exe` is in uv's
+  cache), and it cannot open the script's own files. Give it a copy of what it needs in a folder it
+  can read. A directory `PWSHPY_PACK_CACHE` names is yours: the run checks who can change it, not
+  who can read it.
 - **An elevated run only runs a Python uv manages, named to uv outright.** uv picks the interpreter
   the script runs on, and it executes every interpreter it considers to ask its version, so a
   `python` planted in a `PATH` directory another account can write would run with the elevated

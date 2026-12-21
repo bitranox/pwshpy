@@ -86,9 +86,13 @@
 
     Windows: every elevated run on a machine keeps its files in one machine folder,
     <Program Files>\Common Files\pwshpy, which only SYSTEM and Administrators can change: the
-    unpacked payload (pwshpy-pack), uv's cache (uv\cache), uv's managed Pythons (uv\python) and
-    empty.gitconfig. The payload and uv's cache only they can read, too (one another account can read
-    is refused with exit 127); standard users can read the rest. The first elevated run creates it;
+    unpacked payload (pwshpy-pack), uv's cache (uv\cache), uv's managed Pythons (uv\python), the uv
+    it installs when it finds none it trusts (uv\bin, with its install receipt beside it), temporary
+    files (pwshpy-tmp, named to uv and git as TEMP; the script gets yours back) and empty.gitconfig.
+    The payload, uv's cache and the temporary files only they can read, too (a directory of these
+    another account can read is refused with exit 127); standard users can read the rest. An elevated
+    run updates a uv (`uv self update`) only when no other account can modify that uv's install
+    receipt, which names where the update comes from. The first elevated run creates the folder;
     the running account's profile is not used, since another account (an app's sandbox group, for
     example) may be allowed to change it. An administrator removes it to free the space; the next
     elevated run creates it again.
@@ -923,11 +927,26 @@ function Get-PwshPyGitKindDistrust {
 }
 
 function Initialize-PwshPyPrivateTemp {
-    # Elevated POSIX: the account's private temporary directory (<account cache>/pwshpy-tmp), created
-    # and its path returned, or the run stops with 127. Only root can enter it, judged like the pack
+    # Elevated: the run's private temporary directory (<its cache home>/pwshpy-tmp), created and its
+    # path returned, or the run stops with 127. POSIX: only root can enter it, judged like the pack
     # cache (Get-PwshPyCacheDistrust): before it is created (the nearest directory that exists), and
-    # after. As the .sh's pwshpy_private_tmp.
+    # after. As the .sh's pwshpy_private_tmp. Windows: in the machine folder, only SYSTEM and
+    # Administrators can enter it (Get-PwshPyAdminOnlyDistrust), so what is below it needs no judging:
+    # another run's files come and go there.
     $temp = Join-Path (Get-PwshPyElevatedCacheHome) 'pwshpy-tmp'
+    if ($PwshPyOnWindows) {
+        $why = Get-PwshPyDirChainDistrust -Path $temp
+        if ($why) {
+            # The machine folder's first check in a run that names its pack cache, so a folder on a share is
+            # met here, and is no less a share on the next run.
+            $remedy = "take every other account's write access off the path named above"
+            if (Test-PwshPyBareNetworkReason -Why $why) { $remedy = Get-PwshPyNetworkRemedy }
+            Write-PwshPyFailure "pwshpy: refusing the temporary directory ${temp}: $why (an elevated run lets uv and git keep temporary files only in a directory no other account can modify): $remedy"
+            exit 127
+        }
+        Assert-PwshPyAdminOnly -Path $temp -Name 'the temporary directory'
+        return $temp
+    }
     $why = Get-PwshPyCacheDistrust -Path $temp
     if (-not $why) {
         Initialize-PwshPyDirectory -Path $temp -Private $true
@@ -941,6 +960,25 @@ function Initialize-PwshPyPrivateTemp {
     return $temp
 }
 
+function Save-PwshPyCallerVariable {
+    param([bool] $Preset)
+
+    # Hands the caller's value of each of $PwshPyCallerVariables to the shim, which gives it back to the
+    # script ([159]); one the caller had not set gets no hand-over, and the shim then unsets it. $Preset:
+    # the relaunch recorded the values itself, so they are left as they are.
+    foreach ($name in $PwshPyCallerVariables) {
+        $handOver = "Env:${PwshPyCallerEnv}_$name"
+        if ($Preset) {
+            # Carried by the relaunch: left as it is.
+        } elseif (Test-Path -LiteralPath "Env:$name") {
+            Set-Item -LiteralPath $handOver -Value ([Environment]::GetEnvironmentVariable($name))
+        } else {
+            Remove-Item -LiteralPath $handOver -ErrorAction SilentlyContinue
+        }
+    }
+    Set-Item -LiteralPath "Env:$PwshPyCallerEnv" -Value ($PwshPyCallerVariables -join ' ')
+}
+
 function Initialize-PwshPyStderrFile {
     # A new empty file for a native program's stderr, its path returned. [IO.Path]::GetTempFileName()
     # places it in TMPDIR, which an elevated POSIX run got from the caller (sudo -E, env_keep): in a
@@ -948,7 +986,7 @@ function Initialize-PwshPyStderrFile {
     # truncate and write the file it names ([R5]). So an elevated POSIX run makes it in a directory only
     # root can enter, below the running account's own cache directory, and opens it CreateNew, which
     # refuses an entry already there. Elsewhere GetTempFileName: unelevated the directory is the caller's
-    # own, and an elevated Windows run's TEMP is the elevated token's profile.
+    # own, and an elevated Windows run has set TEMP to its private one by now (Initialize-PwshPyPrivateTemp).
     if (-not $PwshPyRootPath) { return [IO.Path]::GetTempFileName() }
     $directory = Join-Path (Get-PwshPyElevatedCacheHome) 'pwshpy-tmp'
     Initialize-PwshPyDirectory -Path $directory -Private $true
@@ -1004,9 +1042,20 @@ function Get-PwshPyUvHome {
     return ([string]$HOME).TrimEnd('/')
 }
 
+function Get-PwshPyMachineUvDirectory {
+    # Windows: where an elevated run installs uv, <machine folder>\uv\bin beside uv's Pythons and cache.
+    # Not the installer's default, <profile>\.local\bin: another account may be able to change that
+    # folder too (an app's sandbox group was granted Modify on it, measured), and a uv installed there
+    # would be refused at once and on every later run.
+    return (Join-Path (Join-Path (Get-PwshPyElevatedDataHome) 'uv') 'bin')
+}
+
 function Get-PwshPyUvLocation {
+    param([bool] $Elevated = $false)
+
     # The fixed places the installer puts uv, for a uv that is not on PATH. An unset variable
-    # contributes nothing (Join-Path would fail on it).
+    # contributes nothing (Join-Path would fail on it). Elevated on Windows the machine folder's comes
+    # last: a uv the account already has and that passes the trust rule stays the one that runs.
     $locations = @()
     if ($PwshPyOnWindows) {
         if ($env:USERPROFILE) { $locations += (Join-Path $env:USERPROFILE '.local\bin\uv.exe') }
@@ -1014,6 +1063,7 @@ function Get-PwshPyUvLocation {
         if ($env:USERPROFILE) { $locations += (Join-Path $env:USERPROFILE '.cargo\bin\uv.exe') }
         # The installer honours XDG_BIN_HOME on Windows too, and installs there when it is set.
         if ($env:XDG_BIN_HOME) { $locations += (Join-Path $env:XDG_BIN_HOME 'uv.exe') }
+        if ($Elevated) { $locations += (Join-Path (Get-PwshPyMachineUvDirectory) 'uv.exe') }
         return $locations
     }
     $uvHome = Get-PwshPyUvHome
@@ -1055,7 +1105,7 @@ function Get-PwshPyUvPath {
     foreach ($hit in $found) {
         if (Test-PwshPyUvChoice -Candidate $hit.Source -Elevated $Elevated -Minimum $Minimum) { return $hit.Source }
     }
-    foreach ($candidate in (Get-PwshPyUvLocation)) {
+    foreach ($candidate in (Get-PwshPyUvLocation -Elevated $Elevated)) {
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
         if (Test-PwshPyUvChoice -Candidate $candidate -Elevated $Elevated -Minimum $Minimum) { return $candidate }
     }
@@ -1112,6 +1162,104 @@ function Test-PwshPyVersionAtLeast {
     return $true
 }
 
+function Get-PwshPyUvReceipt {
+    param([string] $Uv)
+
+    # Elevated on Windows: the directory `uv self update` reads its install receipt from
+    # (uv-receipt.json), as Directory, and why it must not, or '', as Why. The receipt names the
+    # repository the update downloads and runs (uv follows one that is not uv's own, read in its source),
+    # so whoever can write it decides what runs elevated: it is judged like a uv. uv takes the first that
+    # exists of XDG_CONFIG_HOME\uv and LOCALAPPDATA\uv; the uv this runner installed has its own in the
+    # machine folder and is never read from the profile's.
+    $own = Join-Path (Get-PwshPyElevatedDataHome) 'uv'
+    $directories = @()
+    if ([IO.Path]::GetDirectoryName($Uv) -ne (Get-PwshPyMachineUvDirectory)) {
+        foreach ($base in @($env:XDG_CONFIG_HOME, $env:LOCALAPPDATA)) {
+            if ($base) { $directories += (Join-Path $base 'uv') }
+        }
+    }
+    $directories += $own
+    foreach ($directory in $directories) {
+        $receipt = Join-Path $directory 'uv-receipt.json'
+        if (-not (Test-Path -LiteralPath $receipt)) { continue }
+        $why = Get-PwshPyUvDistrust -Path $receipt
+        if ($why) { $why = "its install receipt ${receipt}: $why; an elevated run updates uv only by a receipt no other account can modify" }
+        return @{ Directory = $directory; Why = $why }
+    }
+    # None: uv is told of the machine folder all the same, so that it reads none that appears meanwhile.
+    return @{ Directory = $own; Why = '' }
+}
+
+function Get-PwshPyPlainPath {
+    param([string] $Path)
+
+    # Windows: the name of the directory $Path that PowerShell reads as one word unquoted: $Path itself, or
+    # Windows' short (8.3) name for it, or '' when it keeps none (a volume with short names switched off).
+    # `uv self update` starts its installer as `powershell <path>`, not -File, so PowerShell takes a path
+    # with a space, every one below Program Files, for a command that does not exist (measured, uv 0.13
+    # and 0.14). cmd names the directory it starts in, so $Path itself is on no command line; /d keeps it
+    # from running the AutoRun command the caller's registry may name.
+    $plain = '\A[A-Za-z]:[\w\\.~-]*\z'
+    if ($Path -match $plain) { return $Path }
+    Push-Location -LiteralPath $Path
+    try {
+        $short = [string](& (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') /d /c 'for %I in (.) do @echo %~fsI')
+    } finally {
+        Pop-Location
+    }
+    if ($short.Trim() -match $plain) { return $short.Trim() }
+    return ''
+}
+
+function Invoke-PwshPyElevatedUvStep {
+    param([hashtable] $Values, [scriptblock] $Step, [string] $Temp = $env:TEMP)
+
+    # Elevated on Windows: runs $Step, uv's installer or `uv self update` (which runs that installer
+    # too), with the environment variables $Values ($null removes one) and puts them back after it. Both
+    # unpack the new uv.exe below TEMP before they copy it, and leave the archive there, so TEMP is a
+    # directory of this step's own in the run's private one ($Temp), deleted afterwards. PATH is Windows' own
+    # directories: uv starts the installer with a bare `powershell`, which it looks up there, and one
+    # planted in a caller's PATH directory would run elevated.
+    $directory = Join-Path $Temp ('uv-install-' + [Guid]::NewGuid().ToString('N'))
+    $null = [IO.Directory]::CreateDirectory($directory)
+    $system = [Environment]::SystemDirectory
+    $during = @{
+        TEMP = $directory; TMP = $directory; TMPDIR = $directory
+        PATH = (@($system, (Join-Path $system 'WindowsPowerShell\v1.0'), [IO.Path]::GetDirectoryName($system)) -join ';')
+    }
+    foreach ($name in $Values.Keys) { $during[$name] = $Values[$name] }
+    $before = @{}
+    foreach ($name in $during.Keys) { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
+    # Through the Env: drive: SetEnvironmentVariable gets $null as '', which newer .NET keeps as an empty
+    # variable, and uv would take an empty XDG_CONFIG_HOME for a set one.
+    $apply = {
+        param([hashtable] $To)
+        foreach ($name in $To.Keys) {
+            if ($null -eq $To[$name]) {
+                Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+            } else {
+                Set-Item -LiteralPath "Env:$name" -Value $To[$name]
+            }
+        }
+    }
+    try {
+        & $apply $during
+        & $Step
+    } finally {
+        & $apply $before
+        # An update that replaced uv.exe deletes the old one from a copy it started in TEMP, which can
+        # outlive uv for a moment; what cannot be deleted after 5 s stays, where only administrators reach.
+        for ($attempt = 0; $attempt -lt 50 -and [IO.Directory]::Exists($directory); $attempt++) {
+            try {
+                [IO.Directory]::Delete($directory, $true)
+            } catch {
+                Write-Verbose "left $directory behind: $_"
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    }
+}
+
 function Invoke-PwshPyUvSelfUpdate {
     param([string] $Uv)
 
@@ -1121,7 +1269,9 @@ function Invoke-PwshPyUvSelfUpdate {
     # the fixed PATH in its environment, under umask 022, as uv's installer (Install-PwshPyUv): sudo -E or
     # env_keep hand the caller's variables over, and uv's updater reads its download-URL, proxy and
     # certificate variables, so the caller would choose what replaces a uv root then runs. On Windows it
-    # runs in this process's environment, as the installer does.
+    # runs in this process's environment, as the installer does; elevated only when its install receipt
+    # passes the trust rule (Get-PwshPyUvReceipt) and its installer can start from the private temporary
+    # directory (Get-PwshPyPlainPath), else Refused in the answer says why it was not run.
     if ($PwshPyRootPath) {
         $homeValue = Get-PwshPyUvHome
         if (-not $homeValue) { $homeValue = '/' }
@@ -1131,12 +1281,30 @@ function Invoke-PwshPyUvSelfUpdate {
         $native = ConvertTo-PwshPyNativeCall -FilePath $Uv -ArgumentList @('self', 'update')
     }
     $call = [scriptblock]::Create($native.ToString() + ' 2>&1')
+    $values = $null
+    if ($PwshPyOnWindows -and $PwshPyElevatedRun) {
+        $receipt = Get-PwshPyUvReceipt -Uv $Uv
+        if ($receipt.Why) { return @{ Code = 1; Line = ''; Refused = $receipt.Why } }
+        $temp = Get-PwshPyPlainPath -Path $env:TEMP
+        if (-not $temp) {
+            $why = "it cannot start its installer from $env:TEMP, whose path has a space and for which Windows keeps no short name"
+            return @{ Code = 1; Line = ''; Refused = $why }
+        }
+        # AXOUPDATER_CONFIG_PATH is the one directory uv then looks in.
+        $values = @{ AXOUPDATER_CONFIG_PATH = $receipt.Directory; AXOUPDATER_CONFIG_WORKING_DIR = $null }
+        # The installer the update runs writes the new receipt below XDG_CONFIG_HOME.
+        if ($receipt.Directory -eq (Join-Path (Get-PwshPyElevatedDataHome) 'uv')) { $values['XDG_CONFIG_HOME'] = Get-PwshPyElevatedDataHome }
+    }
     $saved = $ErrorActionPreference
     $code = 1
     $lines = @()
     try {
         $ErrorActionPreference = 'Continue'
-        $lines = @(. $call)
+        if ($null -ne $values) {
+            $lines = @(Invoke-PwshPyElevatedUvStep -Values $values -Step $call -Temp $temp)
+        } else {
+            $lines = @(. $call)
+        }
         $code = $LASTEXITCODE
     } catch {
         $lines = @($_.Exception.Message)
@@ -1145,7 +1313,7 @@ function Invoke-PwshPyUvSelfUpdate {
     }
     $said = @($lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
     $last = if ($said.Count -gt 0) { [string]$said[-1] } else { '' }
-    return @{ Code = $code; Line = $last }
+    return @{ Code = $code; Line = $last; Refused = '' }
 }
 
 function Resolve-PwshPyCurrentUv {
@@ -1182,6 +1350,7 @@ function Resolve-PwshPyCurrentUv {
     $update = Invoke-PwshPyUvSelfUpdate -Uv $Uv
     $after = Get-PwshPyUvVersion -Uv $Uv
     $failed = "uv self update failed (exit code $($update.Code)$(if ($update.Line) { ': ' + $update.Line }))"
+    if ($update.Refused) { $failed = "uv self update was not run ($($update.Refused))" }
     $meets = Test-PwshPyVersionAtLeast -Version $after -Minimum $PwshPyMinUv
     $trusted = (-not $Elevated) -or (Test-PwshPyUvAcceptable -Candidate $Uv)
     if ($meets -and $trusted) {
@@ -1207,7 +1376,7 @@ function Resolve-PwshPyCurrentUv {
         $outcome = 'uv self update left it naming no version this runner can read'
     }
     Write-PwshPyNotice "pwshpy: $why; $outcome; installing a current uv"
-    Install-PwshPyUv -Announcement "installing a current uv for the current user from https://astral.sh/uv (this script runs with uv $PwshPyMinUv or later) ..."
+    Install-PwshPyUv -Announcement 'installing a current uv' -Reason " (this script runs with uv $PwshPyMinUv or later)"
     $fresh = Get-PwshPyUvPath -Elevated $Elevated -Minimum $PwshPyMinUv
     if (-not $fresh) {
         Write-PwshPyFailure "pwshpy: $why, and no uv $PwshPyMinUv or later was found after installing one: $remedy"
@@ -1315,30 +1484,59 @@ function Clear-PwshPyUvInstaller {
     try { [IO.Directory]::Delete($Directory) } catch { Write-Verbose "left $Directory behind: $_" }
 }
 
-function Install-PwshPyUv {
-    param([string] $Announcement = 'uv was not found; installing it for the current user from https://astral.sh/uv ...')
+function Invoke-PwshPyWindowsUvInstaller {
+    # Windows: downloads uv's installer into TEMP (an elevated run's own by now, where only
+    # administrators can change it: Invoke-PwshPyElevatedUvStep), runs it, its exit code in
+    # $LASTEXITCODE, and deletes it. Windows PowerShell 5.1 still defaults to TLS 1.0/1.1, which
+    # astral.sh refuses.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    # Download the installer to a file and run it in a child process with an explicit
+    # ExecutionPolicy Bypass, rather than piping it through Invoke-Expression: iex on a
+    # fetched string is exactly the pattern PSScriptAnalyzer warns about, and a plain
+    # `& $file` on a freshly downloaded script would trip the machine's execution policy.
+    $installer = Join-Path ([IO.Path]::GetTempPath()) ('uv-install-' + [Guid]::NewGuid().ToString('N') + '.ps1')
+    Invoke-RestMethod -Uri 'https://astral.sh/uv/install.ps1' -UseBasicParsing -OutFile $installer
+    try {
+        # The installer's lines go to the console, never into this function's output: a caller
+        # that takes a value from its own pipeline (Resolve-PwshPyCurrentUv returns the uv path)
+        # would otherwise get "downloading uv ... everything's installed!" in front of the path.
+        & (Get-PwshPyHostPath) -NoProfile -ExecutionPolicy Bypass -File $installer | Out-Host
+    } finally {
+        Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    }
+}
 
-    Write-Host $Announcement
-    if ($PwshPyOnWindows) {
-        # Windows PowerShell 5.1 still defaults to TLS 1.0/1.1, which astral.sh refuses.
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        # Download the installer to a file and run it in a child process with an explicit
-        # ExecutionPolicy Bypass, rather than piping it through Invoke-Expression: iex on a
-        # fetched string is exactly the pattern PSScriptAnalyzer warns about, and a plain
-        # `& $file` on a freshly downloaded script would trip the machine's execution policy.
-        $installer = Join-Path ([IO.Path]::GetTempPath()) ('uv-install-' + [Guid]::NewGuid().ToString('N') + '.ps1')
-        Invoke-RestMethod -Uri 'https://astral.sh/uv/install.ps1' -UseBasicParsing -OutFile $installer
-        try {
-            # The installer's lines go to the console, never into this function's output: a caller
-            # that takes a value from its own pipeline (Resolve-PwshPyCurrentUv returns the uv path)
-            # would otherwise get "downloading uv ... everything's installed!" in front of the path.
-            & (Get-PwshPyHostPath) -NoProfile -ExecutionPolicy Bypass -File $installer | Out-Host
-        } finally {
-            Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
-        }
-        # The caller's PATH too, not only this process's: an elevated run rebuilds uv's PATH from it
-        # and hands it to the shim for the script, so a directory joined to $env:PATH alone would be
-        # lost to both ([107]).
+function Install-PwshPyMachineUv {
+    # Windows, elevated: uv's installer, told to put uv into the machine folder (UV_INSTALL_DIR), to leave
+    # the account's PATH alone (UV_NO_MODIFY_PATH) and, by XDG_CONFIG_HOME, to write its receipt beside
+    # it: in the profile it would replace the one of the account's own uv, which could then no longer
+    # update itself, and another account could change it. UV_UNMANAGED_INSTALL would write no receipt.
+    # The directory is judged before anything is written there.
+    $directory = Get-PwshPyMachineUvDirectory
+    $why = Get-PwshPyDirChainDistrust -Path $directory
+    if ($why) {
+        Write-PwshPyFailure "pwshpy: refusing to install uv in ${directory}: $why (an elevated run installs uv only in a directory no other account can modify): take every other account's write access off the path named above"
+        exit 127
+    }
+    $values = @{ UV_INSTALL_DIR = $directory; UV_NO_MODIFY_PATH = '1'; XDG_CONFIG_HOME = (Get-PwshPyElevatedDataHome); UV_UNMANAGED_INSTALL = $null }
+    Invoke-PwshPyElevatedUvStep -Values $values -Step { Invoke-PwshPyWindowsUvInstaller }
+    # Not the end of the run: another elevated run may have installed uv there at the same time, whose
+    # running uv.exe this installer cannot replace; the search that follows finds that one. The line
+    # says why when it finds none: the installer's own go to the elevated window, which nobody sees.
+    if ($LASTEXITCODE -ne 0) { Write-PwshPyNotice "pwshpy: uv's installer (from https://astral.sh/uv/install.ps1) failed with exit code $LASTEXITCODE" }
+}
+
+function Install-PwshPyUv {
+    param([string] $Announcement = 'uv was not found; installing it', [string] $Reason = '')
+
+    $where = 'for the current user'
+    if ($PwshPyOnWindows -and $PwshPyElevatedRun) { $where = "in $(Get-PwshPyMachineUvDirectory)" }
+    Write-Host "$Announcement $where from https://astral.sh/uv$Reason ..."
+    if ($PwshPyOnWindows -and $PwshPyElevatedRun) {
+        Install-PwshPyMachineUv
+    } elseif ($PwshPyOnWindows) {
+        Invoke-PwshPyWindowsUvInstaller
+        # The installer's own change to the account's PATH reaches only programs started later.
         $script:PwshPyCallerPath = (Join-Path $env:USERPROFILE '.local\bin') + [IO.Path]::PathSeparator + $script:PwshPyCallerPath
         $env:PATH = $script:PwshPyCallerPath
     } else {
@@ -1914,7 +2112,7 @@ function Assert-PwshPyAdminOnly {
     # Exits 127 when an elevated Windows run may not cache in $Path, $Name in the message.
     $why = Get-PwshPyAdminOnlyDistrust -Path $Path
     if (-not $why) { return }
-    Write-PwshPyFailure "pwshpy: refusing $Name ${Path}: $why (an elevated run caches scripts, wheels and git checkouts there, so only SYSTEM and Administrators may read it): remove it and run again elevated, which creates it that way"
+    Write-PwshPyFailure "pwshpy: refusing $Name ${Path}: $why (an elevated run keeps scripts, wheels and git checkouts there, so only SYSTEM and Administrators may read it): remove it and run again elevated, which creates it that way"
     exit 127
 }
 
@@ -2833,9 +3031,20 @@ try {
         # --- uv ---------------------------------------------------------------------------------
 
         if ($PwshPyOnWindows) {
-            $PwshPyUvHint = 'An elevated run only runs a uv no account but this one, SYSTEM, Administrators, LOCAL SERVICE, NETWORK SERVICE and TrustedInstaller can modify, in its own directory or any directory above: install uv in this account''s own profile (the installer''s default) or where only administrators can write, or remove the other account''s access from the directory named above; a -PwshPyUv pin must pass the same check.'
+            $PwshPyUvHint = 'An elevated run only runs a uv no account but this one, SYSTEM, Administrators, LOCAL SERVICE, NETWORK SERVICE and TrustedInstaller can modify, in its own directory or any directory above: install uv where only administrators can write (without -PwshPyNoInstallUv and -PwshPyUv the run installs one in <Program Files>\Common Files\pwshpy\uv\bin itself), or remove the other account''s access from the directory named above; a -PwshPyUv pin must pass the same check.'
         } else {
             $PwshPyUvHint = 'As root only a uv no other account can modify is run: install uv where only root can write (root''s own ~/.local/bin, the installer''s default), or take group and other write off the directory named above (chmod go-w); a -PwshPyUv pin must pass the same check.'
+        }
+
+        # Elevated on Windows, before any uv is run or installed: the temporary directory of the run is a
+        # private one in the machine folder, as a POSIX root run's is (below, with the home variables). uv
+        # unpacks and runs programs in TEMP (a new uv, a build backend's), and the profile's own is a folder
+        # another account may be able to change. The script gets the caller's back from the shim.
+        if ($PwshPyElevatedRun -and $PwshPyOnWindows) {
+            $PwshPyTemp = Initialize-PwshPyPrivateTemp
+            Save-PwshPyCallerVariable -Preset $false
+            foreach ($name in @('TMPDIR', 'TMP', 'TEMP')) { Set-Item -LiteralPath "Env:$name" -Value $PwshPyTemp }
+            Write-PwshPyNotice "pwshpy: setting TEMP=${PwshPyTemp}: an elevated run lets uv and git keep temporary files only where administrators alone can read or change them"
         }
 
         if ($PwshPyUvPin) {
@@ -2873,9 +3082,8 @@ try {
                 }
                 exit 127
             }
-            # Elevated, the installer writes into the running account's own profile, which only that
-            # account, SYSTEM and Administrators may change, so a fresh install passes the trust rule
-            # (under SYSTEM that profile is admin-only).
+            # Elevated on Windows, into the machine folder (Get-PwshPyMachineUvDirectory), so a fresh install
+            # passes the trust rule whoever may change the account's profile.
             Install-PwshPyUv
             $PwshPyUv = Get-PwshPyUvPath -Elevated $PwshPyElevatedRun -Minimum $PwshPyMinUv
         }
@@ -2887,6 +3095,13 @@ try {
                 Write-PwshPyFailure "uv is still not on PATH after installation$PwshPyUvNeeded. Install it manually from https://astral.sh/uv"
             }
             exit 127
+        }
+
+        # The uv an elevated run installed is on no PATH (UV_NO_MODIFY_PATH), so a script that runs `uv` by
+        # name would find none, or one in the profile this run just refused. Its directory goes in front of
+        # the caller's PATH, which uv's PATH is rebuilt from and the shim hands to the script ([107]).
+        if ($PwshPyElevatedRun -and $PwshPyOnWindows -and [IO.Path]::GetDirectoryName($PwshPyUv) -eq (Get-PwshPyMachineUvDirectory)) {
+            $script:PwshPyCallerPath = (Get-PwshPyMachineUvDirectory) + [IO.Path]::PathSeparator + $script:PwshPyCallerPath
         }
 
         # Elevated: the interpreter, decided here, while a root run on POSIX still runs its helpers (the
@@ -2914,8 +3129,6 @@ try {
                 $PwshPyGitGlobalWhy = Get-PwshPyEmptyFileDistrust -Path $PwshPyGitGlobal
                 if ($PwshPyGitGlobalWhy) {
                     $PwshPyGitGlobalRemedy = "take every other account's write access off the path named above (only SYSTEM and Administrators may change it) and leave the file empty, or remove the file and run again elevated, which creates it"
-                    # A share is no less a share on the next run, which would create the file there again.
-                    if (Test-PwshPyBareNetworkReason -Why $PwshPyGitGlobalWhy) { $PwshPyGitGlobalRemedy = Get-PwshPyNetworkRemedy }
                     Write-PwshPyFailure "pwshpy: refusing the git configuration file ${PwshPyGitGlobal}: $PwshPyGitGlobalWhy (an elevated run points GIT_CONFIG_GLOBAL only at an empty file no other account can modify): $PwshPyGitGlobalRemedy"
                     exit 127
                 }
@@ -2952,7 +3165,8 @@ try {
             # get the running account's own: its passwd home (the directory its cache directory is in), its
             # cache and data directories, <home>/.config, and the defaults below that home for the state
             # directory, the netrc and uv's credentials; the shim gives the script the caller's back. Windows
-            # is not covered: an elevated token keeps the caller's own profile there.
+            # is not covered: an elevated token keeps the caller's own profile there. Only the temporary
+            # directory is moved there (above).
             if (-not $PwshPyOnWindows) {
                 # A -PwshPyElevate relaunch started this pwsh with root's own home ([220]), so the live values
                 # are not the ones sudo passed: its stub recorded those in the hand-over itself (a name sudo
@@ -2961,19 +3175,7 @@ try {
                 $PwshPyPresetMarker = "Env:${PwshPyCallerEnv}_PRESET"
                 $PwshPyPreset = Test-Path -LiteralPath $PwshPyPresetMarker
                 Remove-Item -LiteralPath $PwshPyPresetMarker -ErrorAction SilentlyContinue
-                $PwshPyCallerNames = New-Object System.Collections.Generic.List[string]
-                foreach ($name in $PwshPyCallerVariables) {
-                    $handOver = "Env:${PwshPyCallerEnv}_$name"
-                    if ($PwshPyPreset) {
-                        # Carried by the relaunch: left as it is.
-                    } elseif (Test-Path -LiteralPath "Env:$name") {
-                        Set-Item -LiteralPath $handOver -Value ([Environment]::GetEnvironmentVariable($name))
-                    } else {
-                        Remove-Item -LiteralPath $handOver -ErrorAction SilentlyContinue
-                    }
-                    $PwshPyCallerNames.Add($name)
-                }
-                Set-Item -LiteralPath "Env:$PwshPyCallerEnv" -Value ($PwshPyCallerNames -join ' ')
+                Save-PwshPyCallerVariable -Preset $PwshPyPreset
                 foreach ($name in @('XDG_STATE_HOME', 'NETRC', 'UV_CREDENTIALS_DIR')) {
                     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
                 }
@@ -3065,13 +3267,11 @@ try {
         } else {
             Remove-Item -LiteralPath ('Env:' + $PwshPyRunnerEnv) -ErrorAction SilentlyContinue
         }
-        # Only a POSIX root run hands the caller's home variables over to the shim ([159]); in any other run
-        # a hand-over marker came with the caller's environment, and the shim would act on it. The relaunch's
-        # PRESET marker ([220]) goes too: only a root run reads it.
-        if (-not ($PwshPyElevatedRun -and -not $PwshPyOnWindows)) {
-            Remove-Item -LiteralPath "Env:$PwshPyCallerEnv" -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath "Env:${PwshPyCallerEnv}_PRESET" -ErrorAction SilentlyContinue
-        }
+        # Only an elevated run hands the caller's home and temporary directory variables over to the shim
+        # ([159]); in any other run a hand-over marker came with the caller's environment, and the shim would
+        # act on it. The relaunch's PRESET marker ([220]) goes too: only a root run reads it, before this.
+        if (-not $PwshPyElevatedRun) { Remove-Item -LiteralPath "Env:$PwshPyCallerEnv" -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath "Env:${PwshPyCallerEnv}_PRESET" -ErrorAction SilentlyContinue
 
         $PwshPyTarget = Join-Path $PwshPyCacheDir $PwshPyShim
         # Elevated (Windows or POSIX root), uv sees only the caller's PATH directories no other account can

@@ -191,15 +191,16 @@ UV_PATH_ENV_VAR = "PWSHPY_PACK_UV_PATH"
 #: or when its folder cannot be resolved, which never stops the run).
 RUNNER_ENV_VAR = "PWSHPY_PACK_RUNNER"
 
-#: The variable a root run (the ``.sh`` as root, the ``.ps1`` elevated on POSIX) sets to the names, one
-#: space between each, of the home variables it replaced for uv and git with the running account's own
-#: ([159]): HOME, the XDG directories, NETRC, uv's credentials directory and TMPDIR, TMP and TEMP (a
-#: private directory of the account). Each one the caller had set
-#: travels in ``<this name>_<NAME>``; the shim gives the script those values back, and removes a name
-#: the caller had not set, so the script sees the caller's environment as PATH is given back ([107]).
+#: The variable an elevated run (the ``.sh`` as root, the ``.ps1`` elevated) sets to the names, one
+#: space between each, of the variables it may have replaced for uv and git: a root run the home ones,
+#: with the running account's own ([159]) - HOME, the XDG directories, NETRC, uv's credentials
+#: directory - and every elevated run TMPDIR, TMP and TEMP, with a private directory (on Windows the only
+#: ones replaced: an elevated token keeps the caller's profile). Each one the caller had set travels in
+#: ``<this name>_<NAME>``; the shim gives the script those values back, and removes a name the caller had
+#: not set, so the script sees the caller's environment as PATH is given back ([107]).
 CALLER_ENV_VAR = "PWSHPY_PACK_CALLER"
 
-#: The variables the shim gives back from a root run's hand-over (:data:`CALLER_ENV_VAR`), and the only
+#: The variables the shim gives back from an elevated run's hand-over (:data:`CALLER_ENV_VAR`), and the only
 #: ones, whatever the hand-over lists: both runners hand over exactly these.
 CALLER_ENV_NAMES = (
     "HOME",
@@ -365,11 +366,12 @@ def _entries_uv_added(current, given):
 def _restore_the_callers_home():
     """Give the script the HOME, XDG directories, netrc and temporary directories its caller had ([159]).
 
-    A root run ran uv and git with the running account's own, so neither read nor wrote the caller's
-    files; it marks the hand-over with one variable and passes each value the caller had in a variable
-    of its own, and a name the caller had not set is removed again. Only the fixed names below are
-    restored, whatever the marker lists: the environment is the caller's to preset (a run that hands
-    nothing over leaves it as it came), so a listed name could otherwise set any variable. Every
+    An elevated run ran uv and git with the running account's own (on Windows only with a private
+    temporary directory), so neither read nor wrote the caller's files; it marks the hand-over with one
+    variable and passes each value the caller had in a variable of its own, and a name the caller had
+    not set is removed again. Only the fixed names below are restored, whatever the marker lists: the
+    environment is the caller's to preset (a run that hands nothing over leaves it as it came), so a
+    listed name could otherwise set any variable. Every
     hand-over variable is consumed.
     """
     handed_over = os.environ.pop({caller_env!r}, None) is not None

@@ -2699,6 +2699,14 @@ def _private_dir(path: Path) -> Path:
     return path
 
 
+def _admin_only_dir(path: Path) -> Path:
+    """A directory only SYSTEM and Administrators can enter: what an elevated run makes for its caches."""
+    path.mkdir(parents=True)
+    _icacls(path, "/inheritance:r", "/grant:r", f"{_SID_ADMINISTRATORS}:(OI)(CI)F", f"{_SID_SYSTEM}:(OI)(CI)F")
+    _icacls(path, "/setowner", _SID_ADMINISTRATORS)
+    return path
+
+
 def _user_writable_dir(path: Path, *, sid: str = _SID_USERS[1:]) -> Path:
     """A directory ``sid`` (every member of Users by default) may modify: the planted-uv situation.
 
@@ -5553,6 +5561,9 @@ def _open_uv_cache_layout(tmp_path: Path, where: str) -> Path:
         if sys.platform != "win32":
             uv_cache.chmod(0o755)
         return _user_writable_dir(bucket)
+    if sys.platform == "win32":
+        # One other accounts can read is refused too, for that and before anything else about it.
+        _admin_only_dir(uv_cache)
     bucket.mkdir(parents=True)
     if sys.platform != "win32":
         uv_cache.chmod(0o755)
@@ -6287,12 +6298,17 @@ def _windows_folders(tmp_path: Path) -> _WindowsFolders:
 
 
 def _known_folder_runner(
-    tmp_path: Path, folders: _WindowsFolders, *, elevated: str = "$true", source: str = _ENTRY_REPORTING_MACHINE_FOLDER
+    tmp_path: Path,
+    folders: _WindowsFolders,
+    *,
+    elevated: str = "$true",
+    source: str = _ENTRY_REPORTING_MACHINE_FOLDER,
+    with_packages: list[str] | None = None,
 ) -> tuple[Path, str]:
     """A runner judging everything itself, told ``folders`` as Windows' known folders, and its cache key."""
     entry = tmp_path / "machine.py"
     entry.write_text(source, encoding="utf-8")
-    manifest = pack_script(entry)
+    manifest = pack_script(entry, options=PackOptions(with_packages=with_packages or []))
     runner = _elevation_stand_in(
         Path(manifest.output_path),
         tmp_path / "machine_stand_in.ps1",
@@ -6447,6 +6463,132 @@ def test_an_elevated_run_creates_no_machine_folder_below_a_linked_common_files(t
     assert result.returncode == 127, result.stdout + result.stderr
     assert f"{_GIT_GLOBAL_REFUSED} {folders.machine / 'empty.gitconfig'}: " in result.stderr, result.stderr
     assert list(opened.iterdir()) == [], "the runner created its folder at the junction's target"
+
+
+#: Prints the owner and every SID with an entry in the DACL of a path and of everything below it, one
+#: line each: path, whether the DACL is protected, owner, then the SIDs. A link is listed, never entered.
+_READ_ACCESS = r"""param([string] $Path)
+$sid = [Security.Principal.SecurityIdentifier]
+$left = New-Object System.Collections.Generic.Stack[string]
+$left.Push($Path)
+while ($left.Count) {
+    $item = Get-Item -LiteralPath $left.Pop() -Force
+    $acl = Get-Acl -LiteralPath $item.FullName
+    $named = @($acl.GetAccessRules($true, $true, $sid) | ForEach-Object { $_.IdentityReference.Value })
+    Write-Output (@($item.FullName, $acl.AreAccessRulesProtected, $acl.GetOwner($sid).Value) + $named -join '|')
+    if ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Get-ChildItem -LiteralPath $item.FullName -Force | ForEach-Object { $left.Push($_.FullName) }
+    }
+}
+"""
+
+
+class _Access(NamedTuple):
+    """Who one file or directory names: its owner, and every SID its DACL has an entry for."""
+
+    path: str
+    protected: bool
+    owner: str
+    sids: frozenset[str]
+
+
+def _access_below(tmp_path: Path, path: Path) -> list[_Access]:
+    """``path`` and everything below it, ``path`` first."""
+    script = tmp_path / "read_access.ps1"
+    script.write_text(_READ_ACCESS, encoding="utf-8")
+    result = subprocess.run(  # noqa: S603 - fixed argv built from a resolved interpreter path
+        [str(_PWSH), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), str(path)],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = [line.split("|") for line in result.stdout.splitlines() if line]
+    return [_Access(row[0], row[1] == "True", row[2], frozenset(row[3:])) for row in rows]
+
+
+#: The only accounts that may read what an elevated run caches: SYSTEM and Administrators.
+_ADMIN_SIDS = frozenset({_SID_SYSTEM[1:], _SID_ADMINISTRATORS[1:]})
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("closed", [False, True], ids=["readable-folder", "folder-an-admin-closed"])
+def test_an_elevated_run_lets_only_administrators_read_what_it_caches(tmp_path: Path, closed: bool) -> None:
+    """The unpacked script and uv's cache (its wheels, git checkouts and script environments) can hold
+    what no other account may read, and the machine folder lets Users read, as Program Files does. So
+    the two cache directories, and everything in them, name SYSTEM and Administrators alone. The folder
+    itself stays readable (uv's managed Pythons and the empty git configuration file hold nothing
+    private), which also shows that the read access was there to inherit. Nothing else is made in it.
+
+    An administrator may have closed the folder already, to the same two accounts: Windows then takes a
+    cache directory's equal entries for inherited ones unless it is made protected (measured), and a
+    grant made on the folder later would reach into the cache."""
+    managed = _needs_managed_python()
+    folders = _windows_folders(tmp_path)
+    machine = folders.machine
+    if closed:
+        _admin_only_dir(machine)
+    (machine / "uv").mkdir(parents=True)
+    (machine / "uv" / "python").symlink_to(managed, target_is_directory=True)
+    wheel = write_local_wheel(tmp_path / "wheels")
+    source = f"import {LOCAL_WHEEL_DISTRIBUTION}\nprint('wheel:' + {LOCAL_WHEEL_DISTRIBUTION}.VALUE)\n"
+    runner, key = _known_folder_runner(tmp_path, folders, source=source, with_packages=[str(wheel)])
+    result = _run_machine(tmp_path, runner, folders)
+    assert result.returncode == 0 and "wheel:from the wheel" in result.stdout, result.stdout + result.stderr
+    for cache, inside in ((machine / "pwshpy-pack", key), (machine / "uv" / "cache", "archive-v0")):
+        entries = _access_below(tmp_path, cache)
+        assert entries[0].protected and entries[0].owner == _SID_ADMINISTRATORS[1:], entries[0]
+        assert any(Path(entry.path).name == inside for entry in entries), entries
+        assert [entry for entry in entries if entry.sids != _ADMIN_SIDS or entry.owner not in _ADMIN_SIDS] == []
+    assert (_SID_USERS[1:] in _access_below(tmp_path, machine)[0].sids) is not closed
+    assert sorted(path.name for path in machine.iterdir()) == ["empty.gitconfig", "pwshpy-pack", "uv"]
+    assert sorted(path.name for path in (machine / "uv").iterdir()) == ["cache", "python"]
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("found", ["readable", "link-to-a-private-directory", "private-control"])
+@pytest.mark.parametrize(
+    ("cache", "refusal"),
+    [("pwshpy-pack", "pwshpy: refusing the cache directory "), ("uv/cache", "pwshpy: refusing uv's cache directory ")],
+    ids=["pack-cache", "uv-cache"],
+)
+def test_an_elevated_run_refuses_a_cache_directory_other_accounts_can_read(
+    tmp_path: Path, cache: str, refusal: str, found: str
+) -> None:
+    """A cache directory that is there already and lets another account read it (an administrator's mkdir,
+    which inherits the read access of Program Files) ends the run with 127 before anything is written in
+    it, naming the account and the remedy; so does a link in its place, whatever it points to. The
+    control, one only SYSTEM and Administrators can enter, is used."""
+    folders = _windows_folders(tmp_path)
+    marker = tmp_path / "ran.marker"
+    runner, _ = _known_folder_runner(tmp_path, folders, source=f"open({str(marker)!r}, 'w').close()\n")
+    directory = folders.machine / cache
+    directory.parent.mkdir(parents=True)
+    target = directory
+    if found == "readable":
+        directory.mkdir()
+    elif found == "private-control":
+        _admin_only_dir(directory)
+    else:
+        target = _admin_only_dir(tmp_path / "elsewhere")
+        _junction(directory, target)
+    result = _run_machine(tmp_path, runner, folders)
+    if found == "private-control":
+        assert f"{refusal}{directory}: " not in result.stderr, result.stderr
+        assert list(directory.iterdir()), result.stdout + result.stderr
+        return
+    assert result.returncode == 127, result.stdout + result.stderr
+    line = next((line for line in result.stderr.splitlines() if f"{refusal}{directory}: " in line), "")
+    reason = rf"it lets [^()]*\b{_SID_USERS[1:]}\b[^()]* read it " if found == "readable" else "it is a link "
+    assert re.search(reason, line) and "remove it and run again elevated" in line, result.stderr
+    assert list(target.iterdir()) == [], "the elevated run wrote where another account can read"
+    assert not marker.exists()
 
 
 #: The comment above the runner's own create of its empty git configuration file.

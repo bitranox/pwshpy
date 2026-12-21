@@ -11,8 +11,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - Packed `.ps1` runner, elevated on Windows: the unpacked payload, uv's cache, uv's managed Pythons
   and the empty git configuration file are kept in one machine folder,
   `<Program Files>\Common Files\pwshpy`, instead of the running account's profile. Only SYSTEM and
-  Administrators can change it, standard users can read it, and no standard user can create it
-  first. The first elevated run after the update therefore downloads a managed Python and fills a uv
+  Administrators can change it, and no standard user can create it first. The unpacked payload and
+  uv's cache, which may hold a private script, wheel or git checkout, only SYSTEM and Administrators
+  can read; standard users can read the managed Pythons and the empty git configuration file. A
+  program the script starts without the administrator rights can therefore no longer open the
+  script's files or run the `python.exe` of its cached environment, only the managed Python. One of
+  the two caches that is there already and lets another account read it is refused with exit code
+  127: remove it and run again elevated. The first elevated run after the update therefore downloads a managed Python and fills a uv
   cache of its own (offline, or with `UV_PYTHON_DOWNLOADS` set to `never` or `manual`, install the
   Python there first: `uv python install` elevated, with `UV_PYTHON_INSTALL_DIR` set to
   `<Program Files>\Common Files\pwshpy\uv\python`). `PWSHPY_PACK_CACHE` still decides where the

@@ -85,11 +85,13 @@
     every package the script needs must already be in the directories named above.
 
     Windows: every elevated run on a machine keeps its files in one machine folder,
-    <Program Files>\Common Files\pwshpy, which only SYSTEM and Administrators can change (standard
-    users can read it): the unpacked payload (pwshpy-pack), uv's cache (uv\cache), uv's managed
-    Pythons (uv\python) and empty.gitconfig. The first elevated run creates it; the running account's
-    profile is not used, since another account (an app's sandbox group, for example) may be allowed to change it. An
-    administrator removes it to free the space; the next elevated run creates it again.
+    <Program Files>\Common Files\pwshpy, which only SYSTEM and Administrators can change: the
+    unpacked payload (pwshpy-pack), uv's cache (uv\cache), uv's managed Pythons (uv\python) and
+    empty.gitconfig. The payload and uv's cache only they can read, too (one another account can read
+    is refused with exit 127); standard users can read the rest. The first elevated run creates it;
+    the running account's profile is not used, since another account (an app's sandbox group, for
+    example) may be allowed to change it. An administrator removes it to free the space; the next
+    elevated run creates it again.
 
     Set PWSHPY_PACK_CACHE to choose where the payload unpacks (default: a per-user cache dir; elevated,
     the machine folder on Windows, the running account's own cache dir on POSIX). An
@@ -1844,6 +1846,78 @@ function Get-PwshPyCacheDistrust {
     return (Get-PwshPyPythonDirDistrust -Path $Path)
 }
 
+function Initialize-PwshPyAdminOnlyDirectory {
+    param([string] $Path)
+
+    # Windows: creates $Path so that only SYSTEM and Administrators can reach it, owned by Administrators,
+    # its DACL protected (nothing is inherited from above, not even a grant made there later) and
+    # inherited by everything made in it. The permissions are part of the create, so no moment exists in
+    # which another account can read it; one that is there already is left as it is, for the caller to
+    # judge. SDDL's SY and BA are SIDs whatever the language of Windows. A missing directory above it is
+    # made first and plainly: .NET Framework would give those the same permissions.
+    $security = New-Object Security.AccessControl.DirectorySecurity
+    $security.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+    if ($PSVersionTable.PSEdition -ne 'Core') {
+        $null = [IO.Directory]::CreateDirectory($Path, $security)
+    } else {
+        [IO.FileSystemAclExtensions]::Create((New-Object IO.DirectoryInfo $Path), $security)
+    }
+}
+
+function Get-PwshPyAdminOnlyDistrust {
+    param([string] $Path)
+
+    # Windows: why an elevated run must not cache in its own directory $Path, or ''. Makes the directory
+    # when it is missing (the caller judged the ones above it). What is cached there, an unpacked script,
+    # a private wheel, a git checkout, was out of every other account's reach in the running account's
+    # profile, and Program Files lets Users read, so the directory must name SYSTEM and Administrators
+    # alone. One another account can read is refused, not tightened: what is in it may have been read
+    # already, an entry below it may carry a grant of its own that new permissions above do not take
+    # away, and rewriting a tree means passing every link in it. A link is refused whatever it points
+    # to, so nothing here follows one. No released runner made it readable, so only an administrator's
+    # own mkdir gets here.
+    if (-not (Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) {
+        try {
+            Initialize-PwshPyAdminOnlyDirectory -Path $Path
+        } catch {
+            return "it cannot be created ($($_.Exception.Message))"
+        }
+    }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($item -isnot [IO.DirectoryInfo]) { return 'it is not a directory' }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'it is a link' }
+    try {
+        $security = Read-PwshPySecurity -Item $item
+    } catch {
+        return "its ACL cannot be read ($($_.Exception.Message))"
+    }
+    $sidType = [Security.Principal.SecurityIdentifier]
+    $readers = @('S-1-5-18', 'S-1-5-32-544')
+    # An owner may always rewrite the ACL. An inherit-only entry counts too: it opens what is made below.
+    $owner = [string]$security.GetOwner($sidType)
+    if ($readers -notcontains $owner) { return "it is owned by $owner" }
+    # Every one is named: the first entry below Program Files is TrustedInstaller's, not the Users' one.
+    $others = New-Object System.Collections.Generic.List[string]
+    foreach ($rule in $security.GetAccessRules($true, $true, $sidType)) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        $sid = $rule.IdentityReference.Value
+        if ($readers -notcontains $sid -and -not $others.Contains($sid)) { $others.Add($sid) }
+    }
+    if ($others.Count) { return "it lets $($others -join ', ') read it" }
+    return ''
+}
+
+function Assert-PwshPyAdminOnly {
+    param([string] $Path, [string] $Name)
+
+    # Exits 127 when an elevated Windows run may not cache in $Path, $Name in the message.
+    $why = Get-PwshPyAdminOnlyDistrust -Path $Path
+    if (-not $why) { return }
+    Write-PwshPyFailure "pwshpy: refusing $Name ${Path}: $why (an elevated run caches scripts, wheels and git checkouts there, so only SYSTEM and Administrators may read it): remove it and run again elevated, which creates it that way"
+    exit 127
+}
+
 function Assert-PwshPyCacheTrusted {
     param([string] $Path)
 
@@ -2031,8 +2105,11 @@ function Get-PwshPyMachineHome {
     # it is Program Files. Asked of the system (Environment.GetFolderPath), never the CommonProgramFiles
     # variable, which is the caller's to set; a 32-bit host is answered with the folder below Program Files
     # (x86), admin-only too. No answer throws: a guessed directory would be one the caller could create.
-    # Nothing is created here (-PwshPyInfo asks for it too): the unpack, the empty file's check and uv
-    # create what they need, each where the trust rule passed first.
+    # Nothing is created here (-PwshPyInfo asks for it too): the caches' checks, the empty file's check
+    # and uv create what they need, each where the trust rule passed first. Users can read what inherits
+    # the folder's permissions (uv's Pythons, the empty file: nothing private, and a program the script
+    # starts without the administrator rights can still run that Python); the two caches are closed to
+    # them (Get-PwshPyAdminOnlyDistrust).
     $known = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonProgramFiles)
     if (-not $known -or -not (Test-PwshPyAbsolutePath -Path $known)) {
         throw 'cannot read the CommonProgramFiles known folder'
@@ -2740,6 +2817,10 @@ try {
         if ($PwshPyElevatedRun) {
             $PwshPyCacheDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PwshPyCacheDir)
             Assert-PwshPyCacheTrusted -Path $PwshPyCacheDir
+            # The run's own directory; one PWSHPY_PACK_CACHE names is the caller's, readers included.
+            if ($PwshPyOnWindows -and -not $env:PWSHPY_PACK_CACHE) {
+                Assert-PwshPyAdminOnly -Path (Split-Path -Parent $PwshPyCacheDir) -Name 'the cache directory'
+            }
         }
         if ($PwshPyClean -and (Test-Path -LiteralPath $PwshPyCacheDir)) {
             Remove-Item -LiteralPath $PwshPyCacheDir -Recurse -Force
@@ -2858,9 +2939,11 @@ try {
                 Write-PwshPyFailure "pwshpy: refusing uv's cache directory ${PwshPyUvCache}: $PwshPyUvCacheWhy (an elevated run lets uv cache only in a directory no other account can modify, nor any directory above it or entry directly in it): $PwshPyUvCacheRemedy"
                 exit 127
             }
+            # Made here, before uv would make it with the permissions of the folder above.
+            if ($PwshPyOnWindows) { Assert-PwshPyAdminOnly -Path $PwshPyUvCache -Name 'uv''s cache directory' }
             Set-Item -LiteralPath 'Env:UV_CACHE_DIR' -Value $PwshPyUvCache
             $PwshPyUvCacheHome = 'the running account''s own cache directory'
-            if ($PwshPyOnWindows) { $PwshPyUvCacheHome = 'pwshpy''s machine folder, which only administrators can change' }
+            if ($PwshPyOnWindows) { $PwshPyUvCacheHome = 'pwshpy''s machine folder, where only administrators can read or change it' }
             Write-PwshPyNotice "pwshpy: uv caches in ${PwshPyUvCache}: an elevated run uses $PwshPyUvCacheHome"
             # POSIX: the home too ([159], user decision: own HOME for uv), as the .sh root run. uv and the git
             # it runs read and write below HOME and the XDG directories (uv's credentials and its netrc, git's

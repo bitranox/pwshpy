@@ -637,9 +637,9 @@ Details worth knowing:
   git configuration file (`empty.gitconfig`). It is shared by every elevated run on the PC,
   whichever administrator (or SYSTEM) starts it, as a root run on POSIX uses root's own home. A
   standard user can create nothing in Program Files, so the folder cannot be planted before the
-  first elevated run, which creates it; it inherits the permissions there: SYSTEM and Administrators
-  may change it, every user may read it (so put no secret in a packed script or in a dependency's
-  URL). The running account's profile is not used, because another account may be able to change it:
+  first elevated run, which creates it; it inherits the permissions there, so only SYSTEM and
+  Administrators may change it. The next item says who may read what.
+  The running account's profile is not used, because another account may be able to change it:
   an app can grant a group of its own write access to `AppData` and grant it again whenever it is
   taken away, and the check below then refuses every elevated run. That check is the same as before
   and is applied to the machine folder too: one another account owns or may change is refused with
@@ -650,6 +650,20 @@ Details worth knowing:
   the one it creates in: for `Program Files` that is the drive's root, where every signed-in account
   may create folders. `PWSHPY_PACK_CACHE` still decides where the payload unpacks. The uv that runs,
   and the account's temporary folder, are not moved.
+- **What an elevated run caches on Windows, only SYSTEM and Administrators can read.** An unpacked
+  script, a private wheel or a git checkout may hold what no other account should see, and every
+  user can read what inherits the permissions of `Program Files`. So the run creates `pwshpy-pack`
+  and `uv\cache` closed to every other account from the first moment: owned by Administrators, with
+  a permission list that inherits nothing and names those two alone. One that is there already and
+  names another account (an administrator's own `mkdir`, for example), or is a link, is refused with
+  exit code 127 before anything is written in it. It is not repaired, because its content may have
+  been read already and an entry below it may carry a grant of its own: remove it and run again
+  elevated. Standard users can read the rest, uv's managed Pythons and the empty git configuration
+  file, which hold nothing private. A program the script starts *without* the administrator rights
+  counts as another account here: it can run the managed Python, but not `sys.executable` of a
+  script with dependencies (that `python.exe` is in uv's cache), and it cannot open the script's own
+  files. Give it a copy of what it needs in a folder it can read. A directory `PWSHPY_PACK_CACHE`
+  names is yours: the run checks who can change it, not who can read it.
 - **An elevated run only runs a Python uv manages, named to uv outright.** uv picks the interpreter
   the script runs on, and it executes every interpreter it considers to ask its version, so a
   `python` planted in a `PATH` directory another account can write would run with the elevated

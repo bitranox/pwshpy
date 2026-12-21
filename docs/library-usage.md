@@ -762,8 +762,11 @@ for a `json_body` that cannot be written as JSON.
 - `CimMethodNotAllowedError` - `ps.invoke_cim_method` was asked for a method outside the read-only
   allowlist; raised by the call itself, before WMI is contacted.
 
-No terminating-vs-non-terminating distinction, no `-ErrorAction Stop` to remember, no silently
-swallowed error. Catch a subclass before its parent (`NativeAccessDeniedError`,
+On the native side there is no terminating-vs-non-terminating distinction and no `-ErrorAction Stop` to
+remember. `ps.cmdlet` and the wrappers over it are the exception: they return a cmdlet's
+non-terminating errors in the result's `.errors` (`.had_errors` tells), where `ps.run` raises. Two
+listings leave out what they cannot read without a message: `get_volume` (a drive) and
+`get_child_item(recurse=True)` (a folder's contents). Catch a subclass before its parent (`NativeAccessDeniedError`,
 `OperationTimeoutError`, `ResponseTooLargeError` and `ElevationDeclinedError` before `NativeCallError`):
 
 ```python

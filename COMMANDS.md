@@ -11,8 +11,8 @@ read across to its pwshpy equivalent. Two target columns, kept **separate**:
 Each section notes portability: **portable** (Linux/macOS/Windows), **Windows** (win32/wmi), or
 **.NET** (needs the `[full]` extra + the .NET 10 runtime / PowerShell 7.6).
 
-native read commands return typed records through the lazy pipeline (`.where` / `.select` /
-`.sort_by` / `.take` / `.first` / `.to_list`); the CLI shares `--json` / `--jsonl` / a human table.
+Native read commands return typed records; those that list things return them as a lazy pipeline
+(`.where` / `.select` / `.sort_by` / `.take` / `.first` / `.to_list`). The CLI shares `--json` / `--jsonl` / a human table.
 
 ---
 
@@ -91,7 +91,8 @@ sockets come from `get_net_udp_endpoint`.
 
 `item_type` takes the enum, `from pwshpy import FileItemType` (`FileItemType.FILE`, the default, or
 `FileItemType.DIRECTORY`), or its value string (`"file"`, `"directory"`); any other value raises
-`ConfigurationError` before anything is created.
+`ConfigurationError` before anything is created. On a file that already exists `new_item` keeps the
+content and succeeds, where `New-Item` fails without `-Force`.
 Returns typed `FileSystemItem` records (path/name/is_directory/size/modified); backed by
 `pathlib`/`shutil`, so it works on every OS.
 
@@ -504,7 +505,7 @@ you need - that is how the native surface grows.
 A few things have no cmdlet to translate *from* - they are pwshpy's own:
 
 - **The lazy pipeline** - `.where` / `.select` / `.sort_by` / `.take` / `.first` / `.to_list` over
-  typed records, streaming and memory-bounded end to end (see the README).
+  typed records, streaming and memory-bounded unless you sort or call `.to_list()`.
 - **`ps.exec(...).check()`** - a shell-free runner whose `exit_code` is always set (unlike
   `$LASTEXITCODE` in a pipeline).
 - **`ps.elevate()`** returning the elevated child's exit code, and `ps.is_elevated()` working

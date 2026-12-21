@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-12-21
+
 ### Changed
 
 - Packed `.ps1` runner, elevated on Windows: the unpacked payload, uv's cache, uv's managed Pythons

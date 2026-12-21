@@ -54,15 +54,15 @@
     above may be writable only with the sticky bit). Any other uv it finds is skipped with a line on
     stderr, and a -PwshPyUv path that fails the check is refused with exit code 127. As root on
     POSIX it runs its own helpers only from the fixed system directories. Elevated, the script runs
-    only on a Python uv manages in the running account's own data directory (the RoamingAppData
-    known folder on Windows, <home from the passwd database>/.local/share on POSIX; downloaded on
-    first use unless UV_PYTHON_DOWNLOADS is never or manual), found with `uv python find --system`
+    only on a Python uv manages in a directory of its own (Windows: the machine folder below;
+    POSIX: <home from the passwd database>/.local/share/uv/python; downloaded on first use unless
+    UV_PYTHON_DOWNLOADS is never or manual), found with `uv python find --system`
     and handed to uv run as --python after the same check as uv itself, so no .venv anywhere is ever
     run; that directory, and every file and directory below it, passes the same check before uv
     searches it (uv runs every Python it finds there), or the run exits 127; uv starts in a
     directory only administrators can write (/ on POSIX, System32 on Windows), and the script itself
-    still runs in your directory. uv's cache is the running account's own too (the LocalAppData
-    known folder on Windows, <home from the passwd database>/.cache on POSIX; named on stderr), and
+    still runs in your directory. uv's cache is in the machine folder too (Windows) or in the
+    running account's own (<home from the passwd database>/.cache on POSIX), named on stderr, and
     it, every directory above it and every entry directly in it (uv's buckets) pass the same check
     as uv's directory, or the run exits 127 (nothing deeper is judged). Every uv call an elevated run makes reads no uv.toml (--no-config). UV_PYTHON, VIRTUAL_ENV,
     CONDA_PREFIX, UV_MANAGED_PYTHON, UV_NO_MANAGED_PYTHON, UV_PYTHON_INSTALL_DIR, UV_CONFIG_FILE,
@@ -76,21 +76,29 @@
     for a git source, reads them) or GCM_ (Git Credential Manager, the credential helper git runs, reads them;
     both on Windows in any case), SSH_ASKPASS and PASSWORD_STORE_DIR are ignored, each with a line on
     stderr; git reads no global config file (GIT_CONFIG_GLOBAL is /dev/null on POSIX and on Windows
-    an empty file below the account's data directory, pwshpy\empty.gitconfig, refused with exit 127
-    when another account could change it, so not the .gitconfig below the HOME, USERPROFILE or
+    empty.gitconfig, an empty file in the machine folder, refused with exit 127 when another
+    account could change it, so not the .gitconfig below the HOME, USERPROFILE or
     XDG_CONFIG_HOME it was given; git 2.32 or later, so for a script with a git source a git older
     than 2.32, which ignores that variable, is refused with exit code 127); the user site-packages is off
     (PYTHONNOUSERSITE=1) and uv run reads no .env file (--no-env-file). In a network that reaches
     the internet only through a proxy, an elevated run can download nothing: the managed Python and
-    every package the script needs must already be in the account's directories named above.
+    every package the script needs must already be in the directories named above.
 
-    Set PWSHPY_PACK_CACHE to choose where the payload unpacks (default: a per-user cache dir). An
+    Windows: every elevated run on a machine keeps its files in one machine folder,
+    <Program Files>\Common Files\pwshpy, which only SYSTEM and Administrators can change (standard
+    users can read it): the unpacked payload (pwshpy-pack), uv's cache (uv\cache), uv's managed
+    Pythons (uv\python) and empty.gitconfig. The first elevated run creates it; the running account's
+    profile is not used, since another account (an app's sandbox group, for example) may be allowed to change it. An
+    administrator removes it to free the space; the next elevated run creates it again.
+
+    Set PWSHPY_PACK_CACHE to choose where the payload unpacks (default: a per-user cache dir; elevated,
+    the machine folder on Windows, the running account's own cache dir on POSIX). An
     elevated run unpacks and runs only from a cache directory that passes the same check as uv's
     managed-Python directory (itself, every directory above it and everything below it), or exits 127.
 
     The packed script finds the path of this file in PWSHPY_PACK_RUNNER: absolute, as it was started
     (the elevated child of -PwshPyElevate runs this same file and sets it again). The script's own
-    sys.argv[0] is its copy in the per-user cache, so a script that starts this file again, for
+    sys.argv[0] is its copy in the cache, so a script that starts this file again, for
     example elevated, names this path.
 
     Home: https://github.com/bitranox/pwshpy
@@ -520,12 +528,12 @@ function Test-PwshPyBareNetworkReason {
 }
 
 function Get-PwshPyNetworkRemedy {
-    # What an elevated run says in place of a remedy when a path below the running account's data
-    # directory (the RoamingAppData known folder, see Get-PwshPyAccountDataHome) failed the network
-    # rule for being on a share itself, not through a link met on the way. Folder redirection can put
-    # that folder on a share, and then neither remedy the run names otherwise (take write access off,
-    # remove the directory and run again) can work: the next run meets the same share ([146]).
-    return 'the running account''s AppData is on a network share; an elevated run cannot use it'
+    # What an elevated run says in place of a remedy when a path below its machine folder
+    # (Get-PwshPyMachineHome) failed the network rule for being on a share itself, not through a link met
+    # on the way: a Common Files folder on a share. Neither remedy the run names otherwise (take write
+    # access off, remove the directory and run again) can work then: the next run meets the same share
+    # ([146], when that folder was the profile's, which folder redirection puts on a share).
+    return 'pwshpy''s machine folder (<Program Files>\Common Files\pwshpy) is on a network share; an elevated run cannot use it'
 }
 
 function Get-PwshPyAclDistrust {
@@ -917,7 +925,7 @@ function Initialize-PwshPyPrivateTemp {
     # and its path returned, or the run stops with 127. Only root can enter it, judged like the pack
     # cache (Get-PwshPyCacheDistrust): before it is created (the nearest directory that exists), and
     # after. As the .sh's pwshpy_private_tmp.
-    $temp = Join-Path (Get-PwshPyAccountCacheHome) 'pwshpy-tmp'
+    $temp = Join-Path (Get-PwshPyElevatedCacheHome) 'pwshpy-tmp'
     $why = Get-PwshPyCacheDistrust -Path $temp
     if (-not $why) {
         Initialize-PwshPyDirectory -Path $temp -Private $true
@@ -940,7 +948,7 @@ function Initialize-PwshPyStderrFile {
     # refuses an entry already there. Elsewhere GetTempFileName: unelevated the directory is the caller's
     # own, and an elevated Windows run's TEMP is the elevated token's profile.
     if (-not $PwshPyRootPath) { return [IO.Path]::GetTempFileName() }
-    $directory = Join-Path (Get-PwshPyAccountCacheHome) 'pwshpy-tmp'
+    $directory = Join-Path (Get-PwshPyElevatedCacheHome) 'pwshpy-tmp'
     Initialize-PwshPyDirectory -Path $directory -Private $true
     # An existing one too: whatever made it, from here only root can enter it.
     Invoke-PwshPyChmod -Arguments @('--', '700', $directory)
@@ -988,9 +996,9 @@ function Get-PwshPyGitVersionDistrust {
 function Get-PwshPyUvHome {
     # POSIX: the home below which the installer puts uv and the uv search looks, no trailing slash ('' for
     # /): $HOME, or in a root run the running account's passwd home, the directory its cache directory is
-    # in (Get-PwshPyAccountCacheHome, as the [159] hand-over takes it), since sudo -E or env_keep hand the
+    # in (Get-PwshPyElevatedCacheHome, as the [159] hand-over takes it), since sudo -E or env_keep hand the
     # caller's HOME over.
-    if ($PwshPyRootPath) { return (Split-Path -Parent (Get-PwshPyAccountCacheHome)).TrimEnd('/') }
+    if ($PwshPyRootPath) { return (Split-Path -Parent (Get-PwshPyElevatedCacheHome)).TrimEnd('/') }
     return ([string]$HOME).TrimEnd('/')
 }
 
@@ -1512,7 +1520,7 @@ function Get-PwshPyPythonRemedy {
     # What an elevated run that refused a managed-Python path for $Why tells the caller to do about it.
     if (Test-PwshPyBareNetworkReason -Why $Why) { return (Get-PwshPyNetworkRemedy) }
     if ($PwshPyOnWindows) {
-        return 'take every other account''s write access off the path named above (only the running account, SYSTEM and Administrators may change it), or remove uv''s managed-Python directory and install the Python again elevated (uv python install)'
+        return 'take every other account''s write access off the path named above (only SYSTEM and Administrators may change it), or remove uv''s managed-Python directory in pwshpy''s machine folder and run again elevated, which installs the Python there again (with UV_PYTHON_DOWNLOADS set to never or manual, install it yourself: uv python install with UV_PYTHON_INSTALL_DIR set to that directory)'
     }
     return 'make the path named above root''s alone (chown root, then chmod go-w on it, with -R for a directory), or remove uv''s managed-Python directory and install the Python again as root (uv python install)'
 }
@@ -1924,7 +1932,10 @@ function Clear-PwshPyInterpreterVariable {
     # which uv does not read as unset for every variable.
     foreach ($name in $PwshPyInterpreterVariables) {
         if ($null -eq [Environment]::GetEnvironmentVariable($name)) { continue }
-        Write-PwshPyNotice "pwshpy: ignoring ${name}: an elevated run only runs a uv-managed Python from the running account's own data directory"
+        # $pythonHome, not $home, which PowerShell keeps for itself and refuses to assign.
+        $pythonHome = 'the running account''s own data directory'
+        if ($PwshPyOnWindows) { $pythonHome = 'pwshpy''s machine folder' }
+        Write-PwshPyNotice "pwshpy: ignoring ${name}: an elevated run only runs a uv-managed Python from $pythonHome"
         Remove-Item -LiteralPath "Env:$name"
     }
     foreach ($name in $PwshPyLibraryVariables) {
@@ -2000,35 +2011,51 @@ function Get-PwshPyPasswdAnswer {
     }
 }
 
-function Get-PwshPyAccountKnownFolder {
-    param([Environment+SpecialFolder] $Folder, [string] $Name)
-
-    # Windows: the known folder $Folder of the running token (Environment.GetFolderPath, which asks the
-    # shell, not the APPDATA or LOCALAPPDATA variable). No answer throws: a guessed directory would be
-    # one the caller could create.
-    $known = [Environment]::GetFolderPath($Folder)
+function Get-PwshPyMachineHome {
+    # Windows: the folder every elevated run on this machine keeps what it runs from,
+    # <Program Files>\Common Files\pwshpy (the pack cache, uv's cache, uv's managed Pythons and the empty
+    # git configuration file), as a root run on POSIX keeps them below root's own home. Not the running
+    # account's profile: another account can be given write access there (an app's sandbox group was
+    # granted Modify on AppData, Local and Roaming, and granted it again when it was taken away, measured
+    # on Windows 11), and the trust rule then refuses every elevated run (user decision: an admin-only
+    # folder, the rule unchanged). Below Program Files, because a standard user can create nothing there
+    # (Users may read and execute, measured): a folder there was made by an administrator, SYSTEM or
+    # TrustedInstaller, never planted first by another account, and what an elevated run creates in it
+    # inherits those permissions and is owned by Administrators (measured with an elevated token), so it
+    # passes the trust rule as it is and serves every administrator. Not %ProgramData%: Users may create
+    # folders there and its subfolders inherit that right (measured), so a folder made first by a user
+    # would be the user's, and one made by an administrator is refused for Users' create right. In Common
+    # Files, not in Program Files itself: until the first run made the folder, the rule judges the nearest
+    # directory that exists and, as strictly, the one holding it, which for Program Files is the drive's
+    # root, where every signed-in account may create folders (measured: refused with 127); for Common Files
+    # it is Program Files. Asked of the system (Environment.GetFolderPath), never the CommonProgramFiles
+    # variable, which is the caller's to set; a 32-bit host is answered with the folder below Program Files
+    # (x86), admin-only too. No answer throws: a guessed directory would be one the caller could create.
+    # Nothing is created here (-PwshPyInfo asks for it too): the unpack, the empty file's check and uv
+    # create what they need, each where the trust rule passed first.
+    $known = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonProgramFiles)
     if (-not $known -or -not (Test-PwshPyAbsolutePath -Path $known)) {
-        throw "cannot read the $Name known folder of the running account"
+        throw 'cannot read the CommonProgramFiles known folder'
     }
-    return $known
+    return (Join-Path $known 'pwshpy')
 }
 
-function Get-PwshPyAccountDataHome {
-    # The data directory of the account this run is (uv keeps its managed Pythons in
-    # <it>/uv/python), asked of the system rather than of the environment: APPDATA, HOME and
-    # XDG_DATA_HOME are whatever the caller or the service that started it set. Windows: the
-    # RoamingAppData known folder of the running token. POSIX: <home>/.local/share, the home from the
-    # passwd database (Get-PwshPyAccountHome).
-    if ($PwshPyOnWindows) { return (Get-PwshPyAccountKnownFolder -Folder ([Environment+SpecialFolder]::ApplicationData) -Name 'RoamingAppData') }
+function Get-PwshPyElevatedDataHome {
+    # The directory an elevated run keeps uv's managed Pythons below (<it>/uv/python) and, on Windows,
+    # its empty git configuration file, asked of the system rather than of the environment: APPDATA,
+    # HOME and XDG_DATA_HOME are whatever the caller or the service that started it set. Windows: the
+    # machine folder (Get-PwshPyMachineHome). POSIX: the running account's <home>/.local/share, the
+    # home from the passwd database (Get-PwshPyAccountHome).
+    if ($PwshPyOnWindows) { return (Get-PwshPyMachineHome) }
     return ((Get-PwshPyAccountHome) + '/.local/share')
 }
 
-function Get-PwshPyAccountCacheHome {
-    # The directory below which uv keeps its default cache for the account this run is, asked of the
-    # system for the reason the data directory is: Windows the LocalAppData known folder of the running
-    # token (uv's cache is <it>\uv\cache), POSIX <home>/.cache from the passwd database (uv's cache is
-    # <it>/uv). LOCALAPPDATA, XDG_CACHE_HOME and HOME are the caller's to set.
-    if ($PwshPyOnWindows) { return (Get-PwshPyAccountKnownFolder -Folder ([Environment+SpecialFolder]::LocalApplicationData) -Name 'LocalAppData') }
+function Get-PwshPyElevatedCacheHome {
+    # The directory an elevated run keeps uv's cache (Windows <it>\uv\cache, POSIX <it>/uv) and its pack
+    # cache (<it>/pwshpy-pack) below, asked of the system for the reason the data directory is: Windows
+    # the machine folder (Get-PwshPyMachineHome), POSIX the running account's <home>/.cache from the
+    # passwd database. LOCALAPPDATA, XDG_CACHE_HOME and HOME are the caller's to set.
+    if ($PwshPyOnWindows) { return (Get-PwshPyMachineHome) }
     return ((Get-PwshPyAccountHome) + '/.cache')
 }
 
@@ -2036,8 +2063,9 @@ function Get-PwshPyEmptyFileDistrust {
     param([string] $Path)
 
     # Why $Path cannot serve an elevated run as an empty file no other account can change, or ''. Makes
-    # the directory and the file when they are missing. Each directory is judged before anything is
-    # created in it: the one above (the account's data directory), so the directory is only ever created
+    # the directory (the machine folder, which an unpack below PWSHPY_PACK_CACHE has not made) and the
+    # file when they are missing. Each directory is judged before anything is
+    # created in it: the one above (Common Files), so the directory is only ever created
     # where no other account can add, swap or redirect an entry ([131]: a link on the way would have it
     # created at the link's target first), then the directory itself before the file. An existing entry
     # is never truncated or deleted (a link there could point at any file the elevated account may
@@ -2057,13 +2085,18 @@ function Get-PwshPyEmptyFileDistrust {
     if ($why) { return $why }
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if (-not $item) {
+        $failure = 'it is not there after its creation'
         try {
             # CreateNew: fails rather than open whatever appeared at the path since it was looked at.
             [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write).Dispose()
-            $item = Get-Item -LiteralPath $Path -Force
         } catch {
-            return "$Path cannot be created ($($_.Exception.Message))"
+            $failure = $_.Exception.Message
         }
+        # Looked at again whether the create worked or not: on Windows the folder is the machine's, and
+        # another elevated run may have created the file between the look above and the create, which
+        # then fails; that file is judged like one found here.
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if (-not $item) { return "$Path cannot be created ($failure)" }
     }
     if ($item.LinkType -or $item.PSIsContainer) { return "$Path is not a plain file" }
     if ($item.Length -ne 0) { return "$Path is not empty" }
@@ -2664,14 +2697,15 @@ try {
         if ($PwshPyHelp) { Write-PwshPyHelp; exit 0 }
 
         $PwshPyCacheDir = Join-Path (Get-PwshPyCacheRoot) $PwshPySha.Substring(0, 16)
-        # As root the pack cache's default is below the running account's own cache directory (from the
-        # passwd database, as uv's cache below), never XDG_CACHE_HOME or HOME: sudo -E or env_keep hand those
-        # over from the caller, whose directory the cache check would then refuse ([R3]), and the caller would
-        # choose where root unpacks. PWSHPY_PACK_CACHE stays the caller's to set, and is judged like any other.
-        # Before -PwshPyInfo, which names the directory this run uses; a run that relaunches itself under sudo
-        # gets here again as root.
-        if (-not $PwshPyOnWindows -and -not $env:PWSHPY_PACK_CACHE -and (Test-PwshPyElevated)) {
-            $PwshPyCacheDir = Join-Path (Join-Path (Get-PwshPyAccountCacheHome) 'pwshpy-pack') $PwshPySha.Substring(0, 16)
+        # Elevated, the pack cache's default is below the run's own cache directory (Get-PwshPyElevatedCacheHome,
+        # as uv's cache below): as root the running account's (from the passwd database), never
+        # XDG_CACHE_HOME or HOME, which sudo -E or env_keep hand over from the caller, whose directory the
+        # cache check would then refuse ([R3]), and the caller would choose where root unpacks; on Windows the
+        # machine folder, never LOCALAPPDATA, whose profile folder another account may be able to change.
+        # PWSHPY_PACK_CACHE stays the caller's to set, and is judged like any other. Before -PwshPyInfo,
+        # which names the directory this run uses; a run that relaunches itself elevated gets here again.
+        if (-not $env:PWSHPY_PACK_CACHE -and (Test-PwshPyElevated)) {
+            $PwshPyCacheDir = Join-Path (Join-Path (Get-PwshPyElevatedCacheHome) 'pwshpy-pack') $PwshPySha.Substring(0, 16)
         }
 
         if ($PwshPyInfo) { Write-PwshPyManifest -CacheDir $PwshPyCacheDir; exit 0 }
@@ -2786,8 +2820,8 @@ try {
             # caller's profile) and XDG_CONFIG_HOME this run got, and a core.fsmonitor, core.sshCommand or
             # credential.helper there runs a command elevated when uv fetches a git source. A set
             # GIT_CONFIG_GLOBAL replaces both (git 2.32 and later; an older git ignores it and still reads
-            # them, so for a script with a git source one is refused below, [156]). POSIX: /dev/null, which only root can change. Windows: an empty file below the
-            # account's own data directory, judged as an elevated run judges a uv, which Git for Windows
+            # them, so for a script with a git source one is refused below, [156]). POSIX: /dev/null, which only root can change. Windows: an empty file directly in
+            # the machine folder (Get-PwshPyMachineHome), judged as an elevated run judges a uv, which Git for Windows
             # reads as an empty configuration (measured with 2.55). Not the NUL device, which an MSYS2 or
             # Cygwin git may read as a file named NUL in its working directory, nor a path such as
             # \dev\null, which a git not mapping it resolves on the current drive, where any user may
@@ -2795,10 +2829,10 @@ try {
             # (Program Files' etc\gitconfig, /etc/gitconfig) is the administrators' and still applies.
             $PwshPyGitGlobal = '/dev/null'
             if ($PwshPyOnWindows) {
-                $PwshPyGitGlobal = Join-Path (Join-Path (Get-PwshPyAccountDataHome) 'pwshpy') 'empty.gitconfig'
+                $PwshPyGitGlobal = Join-Path (Get-PwshPyElevatedDataHome) 'empty.gitconfig'
                 $PwshPyGitGlobalWhy = Get-PwshPyEmptyFileDistrust -Path $PwshPyGitGlobal
                 if ($PwshPyGitGlobalWhy) {
-                    $PwshPyGitGlobalRemedy = "take every other account's write access off the path named above and leave the file empty, or remove its directory and run again elevated, which creates it"
+                    $PwshPyGitGlobalRemedy = "take every other account's write access off the path named above (only SYSTEM and Administrators may change it) and leave the file empty, or remove the file and run again elevated, which creates it"
                     # A share is no less a share on the next run, which would create the file there again.
                     if (Test-PwshPyBareNetworkReason -Why $PwshPyGitGlobalWhy) { $PwshPyGitGlobalRemedy = Get-PwshPyNetworkRemedy }
                     Write-PwshPyFailure "pwshpy: refusing the git configuration file ${PwshPyGitGlobal}: $PwshPyGitGlobalWhy (an elevated run points GIT_CONFIG_GLOBAL only at an empty file no other account can modify): $PwshPyGitGlobalRemedy"
@@ -2807,12 +2841,12 @@ try {
             }
             Set-Item -LiteralPath 'Env:GIT_CONFIG_GLOBAL' -Value $PwshPyGitGlobal
             Write-PwshPyNotice "pwshpy: setting GIT_CONFIG_GLOBAL=${PwshPyGitGlobal}: an elevated run lets git read no caller's global config"
-            $PwshPyDataHome = Get-PwshPyAccountDataHome
+            $PwshPyDataHome = Get-PwshPyElevatedDataHome
             Set-Item -LiteralPath 'Env:UV_PYTHON_INSTALL_DIR' -Value (Join-Path (Join-Path $PwshPyDataHome 'uv') 'python')
             # The cache too, for the same reason: uv's default follows LOCALAPPDATA (Windows) or XDG_CACHE_HOME
             # and HOME (POSIX, which sudo -E or env_keep can hand over), and cached script environments and
             # wheels run elevated. uv's own layout below the folder: uv\cache on Windows, uv on POSIX.
-            $PwshPyUvCache = Join-Path (Get-PwshPyAccountCacheHome) 'uv'
+            $PwshPyUvCache = Join-Path (Get-PwshPyElevatedCacheHome) 'uv'
             if ($PwshPyOnWindows) { $PwshPyUvCache = Join-Path $PwshPyUvCache 'cache' }
             $PwshPyUvCacheWhy = Get-PwshPyUvCacheDistrust -Path $PwshPyUvCache
             if ($PwshPyUvCacheWhy) {
@@ -2825,7 +2859,9 @@ try {
                 exit 127
             }
             Set-Item -LiteralPath 'Env:UV_CACHE_DIR' -Value $PwshPyUvCache
-            Write-PwshPyNotice "pwshpy: uv caches in ${PwshPyUvCache}: an elevated run uses the running account's own cache directory"
+            $PwshPyUvCacheHome = 'the running account''s own cache directory'
+            if ($PwshPyOnWindows) { $PwshPyUvCacheHome = 'pwshpy''s machine folder, which only administrators can change' }
+            Write-PwshPyNotice "pwshpy: uv caches in ${PwshPyUvCache}: an elevated run uses $PwshPyUvCacheHome"
             # POSIX: the home too ([159], user decision: own HOME for uv), as the .sh root run. uv and the git
             # it runs read and write below HOME and the XDG directories (uv's credentials and its netrc, git's
             # ~/.git-credentials, caches, state), which sudo -E or env_keep hand over from the caller, so as
@@ -2858,7 +2894,7 @@ try {
                 foreach ($name in @('XDG_STATE_HOME', 'NETRC', 'UV_CREDENTIALS_DIR')) {
                     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
                 }
-                $PwshPyAccountCache = Get-PwshPyAccountCacheHome
+                $PwshPyAccountCache = Get-PwshPyElevatedCacheHome
                 $PwshPyAccountHome = Split-Path -Parent $PwshPyAccountCache
                 if (-not $PwshPyAccountHome) { $PwshPyAccountHome = '/' }
                 Set-Item -LiteralPath 'Env:HOME' -Value $PwshPyAccountHome

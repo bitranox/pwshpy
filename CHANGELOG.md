@@ -6,6 +6,28 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- Packed `.ps1` runner, elevated on Windows: the unpacked payload, uv's cache, uv's managed Pythons
+  and the empty git configuration file are kept in one machine folder,
+  `<Program Files>\Common Files\pwshpy`, instead of the running account's profile. Only SYSTEM and
+  Administrators can change it, standard users can read it, and no standard user can create it
+  first. The first elevated run after the update therefore downloads a managed Python and fills a uv
+  cache of its own (offline, or with `UV_PYTHON_DOWNLOADS` set to `never` or `manual`, install the
+  Python there first: `uv python install` elevated, with `UV_PYTHON_INSTALL_DIR` set to
+  `<Program Files>\Common Files\pwshpy\uv\python`). `PWSHPY_PACK_CACHE` still decides where the
+  payload unpacks. A run that is not elevated, and every run on Linux and macOS, is unchanged.
+
+### Fixed
+
+- Packed `.ps1` runner, elevated on Windows: on a PC where another account can modify the profile
+  folders (an app that grants its own group write access to `AppData`), every elevated run stopped with
+  `pwshpy: refusing the cache directory ...` and exit code 127 before the script started. The check of
+  who may change these directories is as strict as before; only the place changed.
+- Packed `.ps1` runner, elevated on Windows: two first runs at the same time could both find the empty
+  git configuration file missing, and the slower one was refused with exit code 127. It now judges the
+  file the other run made.
+
 ## [1.22.0] - 2026-12-20
 
 ### Added

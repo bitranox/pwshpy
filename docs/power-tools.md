@@ -470,7 +470,7 @@ Details worth knowing:
   script sees it (Windows PowerShell 5.1 and pwsh 7 alike), so from a prompt or a script quote it,
   `& .\tool.ps1 '--' @words`; `pwsh -File tool.ps1 -- ...` passes it on as typed.
 - **The script finds its own runner in `PWSHPY_PACK_RUNNER`.** Its `sys.argv[0]` (and `__file__`)
-  is its copy in the per-user cache, so a script that starts its runner again (elevated, after an
+  is its copy in the cache, so a script that starts its runner again (elevated, after an
   update, in a scheduled task) reads the runner's path from this variable: absolute, as the runner
   was started (`.` and `..` resolved, a linked folder kept), on both runners, elevated or not. On
   the `.sh` a `..` that follows a linked folder (`A/link/../tool.sh`) takes that folder's physical
@@ -630,6 +630,26 @@ Details worth knowing:
   added beyond the caller's own `PATH`. The two variables that carry it over (`PWSHPY_PACK_PATH`,
   `PWSHPY_PACK_UV_PATH`) are removed before the script starts. Not elevated, nothing changes: uv and
   the script get the caller's `PATH` as it is.
+- **Elevated on Windows, everything a run keeps is in one machine folder.**
+  `<Program Files>\Common Files\pwshpy`, taken from the Common Files known folder (never the
+  `CommonProgramFiles` variable, which the caller can set), holds the unpacked payload
+  (`pwshpy-pack\<key>`), uv's cache (`uv\cache`), uv's managed Pythons (`uv\python`) and the empty
+  git configuration file (`empty.gitconfig`). It is shared by every elevated run on the PC,
+  whichever administrator (or SYSTEM) starts it, as a root run on POSIX uses root's own home. A
+  standard user can create nothing in Program Files, so the folder cannot be planted before the
+  first elevated run, which creates it; it inherits the permissions there: SYSTEM and Administrators
+  may change it, every user may read it (so put no secret in a packed script or in a dependency's
+  URL). The running account's profile is not used, because another account may be able to change it:
+  an app can grant a group of its own write access to `AppData` and grant it again whenever it is
+  taken away, and the check below then refuses every elevated run. That check is the same as before
+  and is applied to the machine folder too: one another account owns or may change is refused with
+  exit code 127, never taken over or repaired. A run that is not elevated keeps using the profile
+  (`%LOCALAPPDATA%\pwshpy-pack`, uv's own defaults), so a PC where both happen has a second managed
+  Python and uv cache. An administrator can delete the folder to free the space; the next elevated
+  run creates it again. It is in `Common Files` because the check also judges the folder that holds
+  the one it creates in: for `Program Files` that is the drive's root, where every signed-in account
+  may create folders. `PWSHPY_PACK_CACHE` still decides where the payload unpacks. The uv that runs,
+  and the account's temporary folder, are not moved.
 - **An elevated run only runs a Python uv manages, named to uv outright.** uv picks the interpreter
   the script runs on, and it executes every interpreter it considers to ask its version, so a
   `python` planted in a `PATH` directory another account can write would run with the elevated
@@ -639,9 +659,9 @@ Details worth knowing:
   check above), the runner therefore resolves the interpreter itself before the run: `uv python find
   --system --python-preference only-managed`, which probes no `.venv` at all, with the packed
   script's `requires-python` as the request (read from its PEP 723 block when packing; `uv run`
-  would only warn about an interpreter outside it). uv's managed Pythons are the ones in the running
-  account's own data directory, which the runner names to uv itself (`UV_PYTHON_INSTALL_DIR`):
-  `<RoamingAppData>\uv\python` on Windows, the RoamingAppData known folder of the running token, and
+  would only warn about an interpreter outside it). uv's managed Pythons are the ones in the
+  directory the runner names to uv itself (`UV_PYTHON_INSTALL_DIR`):
+  `<Program Files>\Common Files\pwshpy\uv\python` on Windows, in the machine folder above, and
   `<home>/.local/share/uv/python` on POSIX, the home the passwd database records for the euid (asked
   of `getent`, `id -P` or `/etc/passwd` in the fixed helper directories; no answer stops the run
   with exit code 70), whatever `APPDATA`, `HOME` or `XDG_DATA_HOME` say. A machine with none gets
@@ -650,7 +670,8 @@ Details worth knowing:
   first run and a failure without network access), unless `UV_PYTHON_DOWNLOADS` is `never` or
   `manual`, in which case the run stops with uv's own `No interpreter found in managed
   installations` and its exit code 2; `uv python install` as the elevated account provides one ahead
-  of time. `uv python find` executes every interpreter it considers in that directory to ask its
+  of time (on Windows with `UV_PYTHON_INSTALL_DIR` set to that directory, which uv does not use by
+  itself). `uv python find` executes every interpreter it considers in that directory to ask its
   version, so a `.pth` file planted in an install's `site-packages` would run with the elevated
   rights before any check of the path uv answers. The runner therefore judges the directory before
   uv starts, as it judges a `uv`: the directory itself and every directory above it (one that does
@@ -676,14 +697,13 @@ Details worth knowing:
   Python uv found at <path>: <reason>` and exit code 127. Both refusals name the remedy: on POSIX
   make the path named in the reason root's alone (`chown root`, then `chmod go-w`, with `-R` for a
   directory), on Windows take every other account's write access off it; or remove uv's
-  managed-Python directory and install the Python again elevated (`uv python install`). On Windows a
-  refusal whose reason is the network rule's alone names no remedy but says `the running account's
-  AppData is on a network share; an elevated run cannot use it`: that reason means RoamingAppData is
-  redirected to a share, and then no elevated `.ps1` run is available, since neither an ACL change
-  nor a fresh install makes the share local (such a data directory already stops the run at the git
-  configuration file, see below). A link to a share met below a local data directory is refused too,
-  its reason naming the link and where it points, but it keeps the usual remedy: the data directory
-  is not redirected then, and removing the link works. The run is
+  managed-Python directory and install the Python again: on Windows the next elevated run does, on
+  POSIX `uv python install` as root. On Windows a refusal whose reason is the network rule's alone
+  names no remedy but says `pwshpy's machine folder (<Program Files>\Common Files\pwshpy) is on a
+  network share; an elevated run cannot use it`: neither an ACL change nor a fresh install makes a
+  share local (such a folder already stops the run at the git configuration file, see below). A link
+  to a share met below a local machine folder is refused too, its reason naming the link and where
+  it points, but it keeps the usual remedy, since removing the link works. The run is
   then `uv run --no-config --python-preference only-managed --no-env-file --python <that path>`,
   started in `/` on POSIX or `System32` on Windows (`--directory`, `--project`), so the
   `.python-version` uv would read from the script's directory upwards (the cache, which
@@ -696,12 +716,12 @@ Details worth knowing:
   Python download mirror. With the variables that name the same dropped too (listed below) and
   `--no-env-file` on `uv run` (no `.env` file, whatever `UV_NO_ENV_FILE` says), an elevated run uses
   uv's defaults plus the runner's own flags and directories (user decision): the default package
-  index, no find-links location or insecure host, and the running account's own cache directory,
+  index, no find-links location or insecure host, and a cache directory of its own,
   which the runner names to uv (`UV_CACHE_DIR`, with a `pwshpy: uv caches in <dir>` line on stderr)
   the way it names the managed-Python directory, so not uv's default, which would follow
   `XDG_CACHE_HOME` or `HOME` (POSIX; `sudo -E` or `env_keep` can hand both over) or `LOCALAPPDATA`
-  (Windows): `<LocalAppData>\uv\cache` on Windows, the LocalAppData known folder of the running
-  token, and `<home>/.cache/uv` on POSIX, the home the passwd database records. uv runs the wheels
+  (Windows): `<Program Files>\Common Files\pwshpy\uv\cache` on Windows, in the machine folder,
+  and `<home>/.cache/uv` on POSIX, the home the passwd database records. uv runs the wheels
   and script environments it keeps there elevated, so that directory and every directory above it
   (the nearest that exists, before the first run) pass the same check as the directory holding uv,
   and so does every entry directly in it (uv's buckets, such as `archive-v0`, `wheels-v5` and
@@ -759,21 +779,18 @@ Details worth knowing:
   `.gitconfig` below the `HOME` (or, on Windows, `USERPROFILE`, which a UAC relaunch keeps as the
   caller's) nor `git/config` below `XDG_CONFIG_HOME` that the run was given applies (a
   `core.fsmonitor` command planted there ran from uv's git fetch before, measured). On POSIX it is
-  `/dev/null`. On Windows it is an empty file the runner creates below the account's own data
-  directory (the RoamingAppData known folder, as for uv's managed Pythons):
-  `pwshpy\empty.gitconfig`, which Git for Windows 2.55 reads as an empty configuration (measured);
-  not the `NUL` device, which an MSYS2 or Cygwin git may read as a file named `NUL` in its working
-  directory. The file and every directory above it pass the same trust rule as a `uv`; when another
-  account could change them, or the file is not empty, the run stops with `pwshpy: refusing the git
-  configuration file <path>: <reason>` and exit code 127, naming the remedy (take the other
-  account's write access off, or remove the directory so the next elevated run creates it). When the
-  reason is the network rule's alone, that is the RoamingAppData known folder redirected to a share,
-  the refusal says `the running account's AppData is on a network share; an elevated run cannot use
-  it` instead: elevated `.ps1` runs are unavailable while it is redirected, because the next run
-  would create the file on the same share. A link to a share met below a local data directory is
-  refused too, its reason naming the link and where it points, and keeps the usual remedy, since
-  removing the link works. The packed script inherits the variable, so a git it runs reads no global
-  configuration file either: no `user.name`/`user.email` and no `credential.helper` from the
+  `/dev/null`. On Windows it is an empty file the runner creates in the machine folder:
+  `<Program Files>\Common Files\pwshpy\empty.gitconfig`, which Git for Windows 2.55 reads as an
+  empty configuration (measured); not the `NUL` device, which an MSYS2 or Cygwin git may read as a
+  file named `NUL` in its working directory. The file and every directory above it pass the same
+  trust rule as a `uv`; when another account could change them, or the file is not empty, the run
+  stops with `pwshpy: refusing the git configuration file <path>: <reason>` and exit code 127,
+  naming the remedy (take the other account's write access off, or remove the file so the next
+  elevated run creates it). When the reason is the network rule's alone, the refusal says that the
+  machine folder is on a network share instead, as for uv's managed Pythons, because the next run
+  would create the file on the same share. The packed script inherits the variable, so a git it runs
+  reads no global configuration file either: no `user.name`/`user.email` and no `credential.helper`
+  from the
   elevated account's own `.gitconfig` (an elevated 1.5.x run read them). A script that needs them
   passes them itself (`git -c user.name=... -c user.email=...`) or points `GIT_CONFIG_GLOBAL` at a
   file it trusts before it runs git. git honours `GIT_CONFIG_GLOBAL` from 2.32 on; an older git
@@ -844,7 +861,7 @@ Details worth knowing:
   still works there: with uv installed for that account beforehand (or the proxy set in its own
   `~/.curlrc` or `wgetrc` for uv's installer, see above), a script with no dependencies (no PEP 723
   `dependencies`, no `--with`) on a
-  managed Python already in the account's managed-Python directory, installed beforehand as that
+  managed Python already in the managed-Python directory the run uses, installed beforehand as that
   account with the proxy set (`uv python install` with `UV_PYTHON_INSTALL_DIR` naming that
   directory); an unelevated run, which keeps every variable; and, by the same reasoning (not
   measured), a proxy that needs no setting on the machine, such as a transparent one. The user's own
@@ -871,15 +888,17 @@ Details worth knowing:
   directory: the directory itself, every directory above it and every entry below it, before it
   removes or writes anything there (before the first unpack, the nearest directory that exists), and
   the tree again after an unpack. A cache another account can modify, wherever `PWSHPY_PACK_CACHE`
-  or `LOCALAPPDATA` put it, stops the run with `pwshpy: refusing the cache directory <dir>: <reason>`
+  put it, stops the run with `pwshpy: refusing the cache directory <dir>: <reason>`
   and exit code 127; a relative `PWSHPY_PACK_CACHE` is judged against the caller's directory. With
   `PWSHPY_PACK_CACHE` unset, a root run on Linux or macOS (the `.sh` as root, the `.ps1` elevated)
   unpacks below the running account's own cache directory, `<home>/.cache/pwshpy-pack` with the home
   the passwd database records, never below `XDG_CACHE_HOME` or `HOME`, which `sudo -E` or `env_keep`
-  can hand over from the caller. A root run decides the modes of what it unpacks itself (directories 0755,
-  nothing group- or world-writable), so a caller's umask 002 no longer gets its own unpack refused.
-  Both runners serialize a cold-cache extraction with an atomic lock (`FileShare.None` on Windows, a lock file
-  created under `noclobber` on POSIX), so two concurrent first runs never race.
+  can hand over from the caller; an elevated run on Windows unpacks below the machine folder,
+  `<Program Files>\Common Files\pwshpy\pwshpy-pack`, never below `LOCALAPPDATA`. A root run decides the modes of
+  what it unpacks itself (directories 0755, nothing group- or world-writable), so a caller's umask
+  002 no longer gets its own unpack refused. Both runners serialize a cold-cache extraction with an
+  atomic lock (`FileShare.None` on Windows, a lock file created under `noclobber` on POSIX), so two
+  concurrent first runs never race.
 - **Packing is deterministic**: identical sources produce identical bytes (the `.sh` tar is built
   with fixed mtime/mode/order), so the payload hash is a stable cache key and two builds are
   comparable.

@@ -31,6 +31,7 @@ Contents:
     * :func:`managed_python_env` - name uv's managed-Python directory so an elevated run finds it too.
     * :func:`data_home` - the data directory a test makes an elevated runner believe is its account's.
     * :func:`with_data_home` - a runner whose account data-home lookup answers :func:`data_home`.
+    * :func:`with_known_folders` - a ``.ps1`` runner that gets every Windows known folder from the test.
     * :func:`without_python_dir_check` - a runner that skips judging uv's managed-Python directory.
 """
 
@@ -929,7 +930,7 @@ def managed_python_env(scratch: Path, *, managed: Path | None) -> dict[str, str]
     """Make ``<data home>/uv/python`` name ``managed`` and point UV_PYTHON_INSTALL_DIR at it too.
 
     An elevated run drops UV_PYTHON_INSTALL_DIR ([59]) and names ``<its account's data home>/uv/python``
-    itself, from the passwd database or the RoamingAppData known folder ([93]), so a test hands it
+    itself, from the passwd database or the Common Files known folder ([93]), so a test hands it
     :func:`data_home` through :func:`with_data_home` and this links that directory's ``uv/python`` to
     ``managed`` (an empty directory when None, so uv finds no managed Python). An unelevated run reads
     UV_PYTHON_INSTALL_DIR, set here to the same directory; the data-home variable (XDG_DATA_HOME on
@@ -963,15 +964,16 @@ def managed_python_env(scratch: Path, *, managed: Path | None) -> dict[str, str]
     return {"UV_PYTHON_INSTALL_DIR": str(install), home_variable: str(data_home(scratch))}
 
 
-#: The account data-home lookup each runner makes when elevated: the ``.sh`` runner's command
-#: substitution, and the ``.ps1`` runner's function header.
+#: The data-home lookup each runner makes when elevated: the ``.sh`` runner's command substitution,
+#: and the ``.ps1`` runner's function header (the account's data directory on POSIX, the machine
+#: folder ``<Program Files>/Common Files/pwshpy`` on Windows).
 SH_DATA_HOME_LOOKUP = "$(pwshpy_account_data_home)"
-PS1_DATA_HOME_LOOKUP = "function Get-PwshPyAccountDataHome {"
+PS1_DATA_HOME_LOOKUP = "function Get-PwshPyElevatedDataHome {"
 
 
-#: The account cache-home lookup each runner makes when elevated ([X22 C1]), as for the data home.
+#: The cache-home lookup each runner makes when elevated ([X22 C1]), as for the data home.
 SH_CACHE_HOME_LOOKUP = "$(pwshpy_account_cache_home)"
-PS1_CACHE_HOME_LOOKUP = "function Get-PwshPyAccountCacheHome {"
+PS1_CACHE_HOME_LOOKUP = "function Get-PwshPyElevatedCacheHome {"
 
 
 #: Every character that opens or closes a PowerShell single-quoted literal: the ASCII apostrophe and
@@ -1011,8 +1013,9 @@ def _answering(text: str, directory: Path, *, powershell: bool, lookups: tuple[s
 def with_account_cache_home(text: str, scratch: Path, *, powershell: bool) -> str:
     """``text`` (a rendered runner) with its account cache-home lookup answering ``scratch/default-cache``.
 
-    An elevated run names ``<its account's cache home>/uv`` (``uv\\cache`` on Windows) as uv's cache
-    ([X22 C1]), and the real answer is the real user's cache, which a test must never write ([93]).
+    An elevated run names ``<its cache home>/uv`` (``uv\\cache`` on Windows) as uv's cache ([X22 C1]) and
+    unpacks below ``<its cache home>/pwshpy-pack``, and the real answer is the real user's cache
+    (Windows: the real machine folder), which a test must never write ([93]).
     The directory is the one :func:`default_uv_cache_env` names, so :func:`default_uv_cache_dir` is the
     cache an elevated test run uses. One counted substitution.
 
@@ -1030,10 +1033,10 @@ def with_data_home(text: str, scratch: Path, *, powershell: bool) -> str:
     """``text`` (a rendered runner) with its account data-home lookup answering :func:`data_home`.
 
     A test cannot make the passwd database or the known-folder API name a directory of its own, and
-    the real answer is the real user's data directory, which a test must not read uv's Pythons from
-    or write to. The cache-home lookup is answered too (:func:`with_account_cache_home`). One counted
-    substitution each; the rest is the shipped runner. A ``.ps1`` lookup is renamed rather than
-    removed, so the runner keeps a definition of it.
+    the real answer is the real user's data directory (Windows: the real machine folder), which a test
+    must not read uv's Pythons from or write to. The cache-home lookup is answered too
+    (:func:`with_account_cache_home`). One counted substitution each; the rest is the shipped runner. A
+    ``.ps1`` lookup is renamed rather than removed, so the runner keeps a definition of it.
 
     Example:
         >>> text = "X=$(pwshpy_account_data_home) C=$(pwshpy_account_cache_home)"
@@ -1045,6 +1048,36 @@ def with_data_home(text: str, scratch: Path, *, powershell: bool) -> str:
     return _answering(
         text, data_home(scratch), powershell=powershell, lookups=(SH_DATA_HOME_LOOKUP, PS1_DATA_HOME_LOOKUP)
     )
+
+
+#: How the ``.ps1`` runner asks Windows for a known folder.
+PS1_KNOWN_FOLDER_CALL = "[Environment]::GetFolderPath("
+
+
+def with_known_folders(text: str, folders: dict[str, Path]) -> str:
+    """``text`` (a rendered ``.ps1``) with every known folder it asks Windows for answered by the test.
+
+    ``folders`` maps the names of ``Environment.SpecialFolder`` members to directories; a folder it does
+    not name throws, so no run can reach a real one. The API call is what is replaced, not the runner's
+    own lookups: which folder the runner asks for, and what it keeps below it, is the shipped code.
+
+    Example:
+        >>> out = with_known_folders("$x = [Environment]::GetFolderPath($f)", {"ProgramFiles": Path("/pf")})
+        >>> "'ProgramFiles' { return " in out, out.endswith("$x = Get-PwshPyTestKnownFolder -Folder ($f)")
+        (True, True)
+    """
+    assert PS1_KNOWN_FOLDER_CALL in text, "the runner asks for no known folder"
+    # Before the first function: a .ps1's param block must stay its first statement.
+    head = "function "
+    at = text.index("\n" + head) + 1 if "\n" + head in text else 0
+    answers = "\n".join(f"        '{name}' {{ return {ps_literal(path)} }}" for name, path in folders.items())
+    double = (
+        "function Get-PwshPyTestKnownFolder {\n    param([Environment+SpecialFolder] $Folder)\n\n"
+        f"    switch ([string]$Folder) {{\n{answers}\n    }}\n"
+        '    throw "the test answers no known folder $Folder"\n}\n\n'
+    )
+    asked = text.replace(PS1_KNOWN_FOLDER_CALL, "Get-PwshPyTestKnownFolder -Folder (")
+    return asked[:at] + double + asked[at:]
 
 
 #: Where each runner judges uv's managed-Python directory before uv searches it, and what a test that
@@ -1131,6 +1164,7 @@ __all__ = [
     "OTHER_UID",
     "PS1_CACHE_HOME_LOOKUP",
     "PS1_DATA_HOME_LOOKUP",
+    "PS1_KNOWN_FOLDER_CALL",
     "PS1_PYTHON_DIR_CHECK",
     "PS_SINGLE_QUOTES",
     "REAL_ACCOUNT_CACHE_GROUP",
@@ -1161,6 +1195,7 @@ __all__ = [
     "with_download_doubles",
     "write_download_double",
     "with_data_home",
+    "with_known_folders",
     "without_python_dir_check",
     "write_fake_sudo",
     "write_git_source",

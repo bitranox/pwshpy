@@ -35,7 +35,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import IO, cast
+from typing import IO, NamedTuple, cast
 
 import pytest
 from elevation_doubles import (
@@ -74,6 +74,7 @@ from elevation_doubles import (
     with_account_cache_home,
     with_data_home,
     with_download_doubles,
+    with_known_folders,
     without_python_dir_check,
     write_download_double,
     write_fake_sudo,
@@ -1950,14 +1951,14 @@ def _whole_runner_stand_in(
     elevated" by default: the Windows token API does not exist off Windows). The child the relaunch
     starts is this same file, so it unpacks, finds uv and fails exactly where the shipped runner
     would. ``[bool]$PwshPyRelay`` answers "elevated" in the relaunched child only, as UAC would. A
-    stand-in that can answer "elevated" also names a cache of its own ([X22 C1], see
-    :func:`elevation_doubles.with_account_cache_home`), never the real account's, and takes its pack
+    stand-in that can answer "elevated" also names a cache and a data home of its own ([X22 C1], see
+    :func:`elevation_doubles.with_data_home`), never this machine's own folder, and takes its pack
     cache as trusted (:func:`_trusting_the_cache`) unless ``judge_cache`` keeps that check ([98]), and
     its uv cache (:func:`_trusting_the_uv_cache`) unless ``judge_uv_cache`` does ([430]).
     """
     text = runner.read_text(encoding="utf-8")
     if elevated != "$false":
-        text = with_account_cache_home(text, output.parent, powershell=True)
+        text = with_data_home(text, output.parent, powershell=True)
         if not judge_cache:
             text = _trusting_the_cache(text)
         if not judge_uv_cache:
@@ -2825,6 +2826,7 @@ def _elevation_stand_in(
     data_scratch: Path | None = None,
     judge_cache: bool = False,
     judge_uv_cache: bool = False,
+    known_folders: dict[str, Path] | None = None,
 ) -> Path:
     """The whole runner with its elevation probe answering ``elevated`` (a PowerShell expression).
 
@@ -2840,14 +2842,17 @@ def _elevation_stand_in(
     ``output.parent`` there, for a data directory the runner file cannot sit next to (a share). A runner
     forced elevated takes its pack cache as trusted (:func:`_trusting_the_cache`) unless ``judge_cache``
     keeps that check ([98]), and its uv cache (:func:`_trusting_the_uv_cache`) unless ``judge_uv_cache``
-    does ([430]).
+    does ([430]). ``known_folders`` (Windows) keeps every lookup and check the runner makes itself and
+    answers the known folders it asks Windows for instead (:func:`elevation_doubles.with_known_folders`).
     """
     text = runner.read_text(encoding="utf-8")
     if elevated != "$false" and not judge_cache:
         text = _trusting_the_cache(text)
     if elevated != "$false" and not judge_uv_cache:
         text = _trusting_the_uv_cache(text)
-    if elevated != "$false" and not real_data_home:
+    if known_folders is not None:
+        text = with_known_folders(text, known_folders)
+    elif elevated != "$false" and not real_data_home:
         text = with_data_home(text, data_scratch or output.parent, powershell=True)
     elif elevated != "$false":
         text = without_python_dir_check(text, powershell=True)
@@ -2913,7 +2918,9 @@ def _run_with_path(
     if sys.platform != "win32" and not account_cache.exists():
         account_cache.mkdir()
         account_cache.chmod(0o755)
-    if f"{_STAND_IN_PROBE}$true" in runner.read_text(encoding="utf-8") and "UV_PYTHON_INSTALL_DIR" not in (env or {}):
+    runner_text = runner.read_text(encoding="utf-8")
+    can_be_elevated = any(f"{_STAND_IN_PROBE}{answer}" in runner_text for answer in ("$true", "[bool]$PwshPyRelay"))
+    if can_be_elevated and "UV_PYTHON_INSTALL_DIR" not in (env or {}):
         child_env.update(managed_python_env(tmp_path, managed=_needs_managed_python()))
     child_env.update(env or {})
     # Never the real user's uv cache ([93]), unless the test names its own.
@@ -3922,27 +3929,32 @@ def test_an_elevated_run_refuses_a_pinned_uv_on_a_network_path(tmp_path: Path) -
     assert _reported_uv(result) is None, result.stdout
 
 
-#: What an elevated run says in place of a remedy when a path below its account's data directory
-#: (RoamingAppData) fails the network rule for being on a share itself (the rule's reason alone, not a
-#: link's): neither the ACL change nor a fresh directory makes it local.
-_NETWORK_REMEDY = "the running account's AppData is on a network share; an elevated run cannot use it"
+#: What an elevated run says in place of a remedy when a path below its machine folder fails the network
+#: rule for being on a share itself (the rule's reason alone, not a link's): neither the ACL change nor a
+#: fresh directory makes it local.
+_NETWORK_REMEDY = (
+    "pwshpy's machine folder (<Program Files>\\Common Files\\pwshpy) is on a network share;"
+    " an elevated run cannot use it"
+)
 #: The usual remedy a refused managed-Python path names on Windows, for every reason but the bare network one.
 _WINDOWS_PYTHON_REMEDY = (
-    "take every other account's write access off the path named above (only the running account, SYSTEM and"
-    " Administrators may change it), or remove uv's managed-Python directory and install the Python again"
-    " elevated (uv python install)"
+    "take every other account's write access off the path named above (only SYSTEM and Administrators may"
+    " change it), or remove uv's managed-Python directory in pwshpy's machine folder and run again elevated,"
+    " which installs the Python there again (with UV_PYTHON_DOWNLOADS set to never or manual, install it"
+    " yourself: uv python install with UV_PYTHON_INSTALL_DIR set to that directory)"
 )
 
 
 @pytest.mark.local_only
 @pytest.mark.os_windows
 @_WINDOWS_ONLY
-def test_an_elevated_run_names_a_network_appdata_when_it_refuses_the_git_configuration_file(tmp_path: Path) -> None:
-    """[146]: with the running account's data directory (RoamingAppData) on a share, the empty git
-    configuration file below it fails the network rule, and the run exits 127 saying the AppData is on a
-    network share instead of the usual remedy, which would meet the same share on the next run. The
-    data directory is a private one reached through this host's own administrative share, so only the
-    network rule refuses it."""
+def test_an_elevated_run_names_a_network_machine_folder_when_it_refuses_the_git_configuration_file(
+    tmp_path: Path,
+) -> None:
+    """[146]: with the machine folder on a share, the empty git configuration file in it fails the
+    network rule, and the run exits 127 saying the machine folder is on a network share instead of the
+    usual remedy, which would meet the same share on the next run. The folder is a private one reached
+    through this host's own administrative share, so only the network rule refuses it."""
     remote = Path(_admin_share(_private_dir(tmp_path / "remote")))
     entry = tmp_path / "git_global.py"
     entry.write_text(_ENTRY_REPORTING_GIT_GLOBAL)
@@ -3954,7 +3966,7 @@ def test_an_elevated_run_names_a_network_appdata_when_it_refuses_the_git_configu
     unused = {"UV_PYTHON_INSTALL_DIR": str(tmp_path / "unused")}
     result = _run_with_path(tmp_path, runner, path_first=[_UvLocation.directory], env=unused, cwd=_clean_cwd(tmp_path))
     assert result.returncode == 127, result.stdout + result.stderr
-    refused = data_home(remote) / "pwshpy" / "empty.gitconfig"
+    refused = _empty_git_config(remote)
     refusal = (
         f"{_GIT_GLOBAL_REFUSED} {refused}: {_NETWORK_PATH} (an elevated run points GIT_CONFIG_GLOBAL only at an"
         f" empty file no other account can modify): {_NETWORK_REMEDY}"
@@ -3970,12 +3982,12 @@ def test_an_elevated_run_names_a_network_appdata_when_it_refuses_the_git_configu
 def test_an_elevated_run_keeps_the_usual_remedy_for_a_managed_python_directory_linked_to_a_share(
     tmp_path: Path,
 ) -> None:
-    """[146]: uv's managed-Python directory below a local data directory that is a link to a share is
-    refused for the link's target, and the run exits 127 naming the usual remedy, not the network
-    AppData one: the data directory is not redirected, and removing the link works. The reason line
-    names the link and where it points. A data directory on a share itself stops at the git
+    """[146]: uv's managed-Python directory below a local machine folder that is a link to a share is
+    refused for the link's target, and the run exits 127 naming the usual remedy, not the network one:
+    the machine folder itself is local, and removing the link works. The reason line
+    names the link and where it points. A machine folder on a share itself stops at the git
     configuration file first and gets the network remedy (see
-    test_an_elevated_run_names_a_network_appdata_when_it_refuses_the_git_configuration_file); the link
+    test_an_elevated_run_names_a_network_machine_folder_when_it_refuses_the_git_configuration_file); the link
     and the share's directory are private, so only the network rule refuses them."""
     share = _admin_share(_private_dir(tmp_path / "remote-python"))
     runner, head = _python_runner(tmp_path, elevated="$true")
@@ -4024,10 +4036,10 @@ def test_a_managed_python_directory_climbing_to_a_share_root_is_refused_with_the
 ) -> None:
     """[146]: a managed-Python directory that does not exist yet is judged by the nearest directory that
     does; on a share with nothing below its root that is the share root, judged without the walk, so the
-    network rule is asked there itself, and the remedy says the AppData is on a network share. A whole
-    run cannot reach this branch: the data directory holding the managed Pythons also holds the git
+    network rule is asked there itself, and the remedy says the machine folder is on a network share. A
+    whole run cannot reach this branch: the machine folder holding the managed Pythons also holds the git
     configuration file, judged first (see
-    test_an_elevated_run_names_a_network_appdata_when_it_refuses_the_git_configuration_file), so the
+    test_an_elevated_run_names_a_network_machine_folder_when_it_refuses_the_git_configuration_file), so the
     runner's own functions are asked here. The controls keep the usual remedy: another refusal (a device
     path), and a link to a share, whose reason names the link and where it points, and which removing
     the link cures. Read only: nothing below the share root exists, and nothing is created."""
@@ -4889,40 +4901,43 @@ def test_an_elevated_run_lets_uv_take_its_default_package_sources_cache_and_no_e
         assert "PYTHONNOUSERSITE" not in recorded and "--no-env-file" not in argv, (recorded, argv)
 
 
-#: Loads the runner's functions alone and prints what Get-PwshPyAccountDataHome and
-#: Get-PwshPyAccountCacheHome answer, with APPDATA and LOCALAPPDATA pointed somewhere the test chose.
+#: Loads the runner's functions alone and prints what Get-PwshPyElevatedDataHome and
+#: Get-PwshPyElevatedCacheHome answer, with every variable naming a Program Files or a profile folder
+#: pointed somewhere the test chose.
 _DATA_HOME_PROBE = r"""
-param([string] $Artefact, [string] $PlantedAppData)
+param([string] $Artefact, [string] $Planted)
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Artefact, [ref]$null, [ref]$null)
 $language = 'System.Management.Automation.Language'
 $functions = $ast.FindAll({ param($n) $n -is ("$language.FunctionDefinitionAst" -as [type]) }, $false)
 foreach ($definition in $functions) { . ([ScriptBlock]::Create($definition.Extent.Text)) }
 $PwshPyOnWindows = $true
-$env:APPDATA = $PlantedAppData
-$env:LOCALAPPDATA = $PlantedAppData
-Write-Output ('known:' + [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData))
-Write-Output ('answer:' + (Get-PwshPyAccountDataHome))
-Write-Output ('knownlocal:' + [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData))
-Write-Output ('cache:' + (Get-PwshPyAccountCacheHome))
+$variables = @('CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432', 'ProgramFiles',
+    'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData', 'APPDATA', 'LOCALAPPDATA')
+foreach ($name in $variables) { Set-Item -LiteralPath "Env:$name" -Value $Planted }
+Write-Output ('variable:' + $env:CommonProgramFiles)
+Write-Output ('known:' + [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonProgramFiles))
+Write-Output ('data:' + (Get-PwshPyElevatedDataHome))
+Write-Output ('cache:' + (Get-PwshPyElevatedCacheHome))
 """
 
 
 @pytest.mark.local_only
 @pytest.mark.os_windows
 @_WINDOWS_ONLY
-def test_the_windows_data_home_is_the_known_folder_not_appdata(tmp_path: Path) -> None:
-    """[93]: an elevated run's managed-Python directory comes from the RoamingAppData known folder, and
-    [X22 C1] its uv cache from the LocalAppData known folder.
+def test_the_windows_machine_folder_is_below_the_known_folder_not_a_variable(tmp_path: Path) -> None:
+    """[93], [X22 C1]: an elevated run's data and cache home on Windows are one folder, ``pwshpy`` in the
+    Common Files known folder.
 
-    APPDATA is pointed at a directory of the test's own; the answer must be the known folder, which
-    the probe also prints, and the control is that the two differ.
+    CommonProgramFiles and every other variable a caller could name a folder with are pointed at a directory
+    of the test's own; the answer must be the known folder, which the probe also prints, and the control
+    is that the two differ. Asking creates nothing.
     """
     assert _PWSH is not None
     manifest = pack_script(_project(tmp_path))
     probe = tmp_path / "data_home_probe.ps1"
     probe.write_text(_DATA_HOME_PROBE, encoding="utf-8")
-    planted = tmp_path / "planted-appdata"
+    planted = tmp_path / "planted-program-files"
     result = subprocess.run(  # noqa: S603 - fixed argv from a resolved interpreter path
         [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(probe), str(manifest.output_path), str(planted)],
         capture_output=True,
@@ -4932,13 +4947,12 @@ def test_the_windows_data_home_is_the_known_folder_not_appdata(tmp_path: Path) -
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    prefixes = ("known:", "answer:", "knownlocal:", "cache:")
-    lines = dict(line.split(":", 1) for line in result.stdout.splitlines() if line.startswith(prefixes))
+    lines = dict(line.split(":", 1) for line in result.stdout.splitlines())
+    assert Path(lines["variable"]) == planted, lines
     assert lines["known"] and Path(lines["known"]) != planted, lines
-    assert lines["answer"] == lines["known"], lines
-    # [X22 C1] the cache: the LocalAppData known folder, not LOCALAPPDATA.
-    assert lines["knownlocal"] and Path(lines["knownlocal"]) != planted, lines
-    assert lines["cache"] == lines["knownlocal"], lines
+    assert Path(lines["data"]) == Path(lines["known"]) / "pwshpy", lines
+    assert lines["cache"] == lines["data"], lines
+    assert not planted.exists()
 
 
 #: A key with no value is not TOML, so a uv.toml holding it fails every uv call that reads it (exit 2, quoting
@@ -5491,7 +5505,7 @@ def test_an_elevated_run_lets_no_library_path_from_the_callers_environment_reach
 @pytest.mark.parametrize("elevated", ["$true", "$false"], ids=["elevated", "not-elevated-control"])
 def test_an_elevated_run_caches_in_the_accounts_own_cache_never_the_callers(tmp_path: Path, elevated: str) -> None:
     """[X21 P3], [X22 C1]: elevated, UV_CACHE_DIR is dropped and uv's cache is named from the account
-    (the LocalAppData known folder on Windows, the passwd home on POSIX), never from LOCALAPPDATA,
+    (the machine folder on Windows, the passwd home on POSIX), never from LOCALAPPDATA,
     XDG_CACHE_HOME or HOME, with one line on stderr. In a test the account's cache home is answered
     inside tmp_path (with_account_cache_home), never the real user's ([93]). The control uses the
     caller's UV_CACHE_DIR, never creates the account's cache and prints no line."""
@@ -5879,7 +5893,7 @@ def test_an_elevated_run_never_runs_a_command_from_the_callers_global_git_config
 
 # --- [117] Windows: GIT_CONFIG_GLOBAL names an empty file of the runner's, not the NUL device ------------
 # An MSYS2 or Cygwin git may read a bare NUL as a file named NUL in its working directory, so an
-# elevated run on Windows points git at an empty file below its account's own data directory instead,
+# elevated run on Windows points git at an empty file in its machine folder instead,
 # judged by the trust rule every other elevated path passes.
 
 #: The packed script under test: prints the GIT_CONFIG_GLOBAL it got.
@@ -5892,8 +5906,8 @@ _GIT_GLOBAL_REFUSED = "pwshpy: refusing the git configuration file"
 
 
 def _empty_git_config(tmp_path: Path) -> Path:
-    """Where an elevated test run's empty global git configuration lives: below its scratch data home."""
-    return data_home(tmp_path) / "pwshpy" / "empty.gitconfig"
+    """Where an elevated test run's empty global git configuration lives: in its scratch data home."""
+    return data_home(tmp_path) / "empty.gitconfig"
 
 
 def _reported_git_global(result: subprocess.CompletedProcess[str]) -> str | None:
@@ -5937,8 +5951,8 @@ def _global_git_listing(profile: Path, git_global: Path | None) -> subprocess.Co
 def test_an_elevated_run_on_windows_points_git_config_global_at_an_empty_file_of_its_own(
     tmp_path: Path, state: str
 ) -> None:
-    """[117]: elevated on Windows, GIT_CONFIG_GLOBAL reaches the packed script as an empty file below the
-    account's data directory (created when absent, reused when already there and empty), with a line on
+    """[117]: elevated on Windows, GIT_CONFIG_GLOBAL reaches the packed script as an empty file in the
+    machine folder (created when absent, reused when already there and empty), with a line on
     stderr, rather than the NUL device a non-Git-for-Windows git may read as a file in its working
     directory. Git for Windows reads that file as an empty global configuration: with a planted
     .gitconfig in the profile it lists nothing, while the same listing without the variable lists the
@@ -6019,15 +6033,18 @@ def _junction(link: Path, target: Path | str) -> None:
 @pytest.mark.local_only
 @pytest.mark.os_windows
 @_WINDOWS_ONLY
-@pytest.mark.parametrize("where", ["pwshpy-is-a-file", "data-home-linked-to-an-open-directory", "dangling-link"])
+@pytest.mark.parametrize(
+    "where", ["machine-folder-is-a-file", "machine-folder-linked-to-an-open-directory", "dangling-link"]
+)
 def test_an_elevated_run_on_windows_creates_nothing_where_its_git_config_file_cannot_be_trusted(
     tmp_path: Path, where: str
 ) -> None:
-    """[131]: the data directory is judged before the runner creates its ``pwshpy`` directory there, and
-    a create that fails is refused like any other untrusted git configuration file: exit 127 naming the
-    file, never the bare exception's 1 (or 70 in an elevated child). A data directory that is a junction
-    to a directory Users may modify gets nothing created at the junction's target. A dangling link in
-    the file's place, which Get-Item may not see, is refused as well."""
+    """[131]: the machine folder is judged before the runner creates the file there, and a create that
+    fails is refused like any other untrusted git configuration file: exit 127 naming the file, never
+    the bare exception's 1 (or 70 in an elevated child). A machine folder that is a junction to a
+    directory Users may modify gets nothing created at the junction's target. A dangling link in the
+    file's place, which Get-Item may not see, is refused as well. The directory above the machine folder:
+    test_an_elevated_run_creates_no_machine_folder_below_a_linked_common_files."""
     managed = _needs_managed_python()
     runner, head = _python_runner(tmp_path, elevated="$true", source=_ENTRY_REPORTING_GIT_GLOBAL)
     environment = interpreter_probe_env(tmp_path, managed=managed)
@@ -6035,10 +6052,10 @@ def test_an_elevated_run_on_windows_creates_nothing_where_its_git_config_file_ca
     home.mkdir(parents=True, exist_ok=True)
     empty = _empty_git_config(tmp_path)
     opened = tmp_path / "open-data-home"
-    if where == "pwshpy-is-a-file":
-        empty.parent.write_text("", encoding="utf-8")
+    if where == "machine-folder-is-a-file":
+        shutil.move(str(home), str(tmp_path / "moved-away"))
+        home.write_text("", encoding="utf-8")
     elif where == "dangling-link":
-        empty.parent.mkdir()
         empty.symlink_to(tmp_path / "no-such-file")
     else:
         shutil.move(str(home), str(opened))
@@ -6048,7 +6065,7 @@ def test_an_elevated_run_on_windows_creates_nothing_where_its_git_config_file_ca
     assert result.returncode == 127, result.stdout + result.stderr
     assert _GIT_GLOBAL_REFUSED in result.stderr and str(empty) in result.stderr, result.stderr
     assert _reported_git_global(result) is None, result.stdout
-    assert not (opened / "pwshpy").exists(), "the runner created its directory at the junction's target"
+    assert not (opened / empty.name).exists(), "the runner created its file at the junction's target"
 
 
 def _cache_root(path: Path, *, others_can_modify: bool) -> Path:
@@ -6182,7 +6199,7 @@ def test_an_elevated_posix_run_takes_its_default_pack_cache_from_the_account(tmp
     """[R3]: as the .sh root run, an elevated .ps1 run on POSIX with PWSHPY_PACK_CACHE unset took its
     pack cache from XDG_CACHE_HOME or HOME, which sudo -E or env_keep hand over from the caller, so the
     [98] check refused the run's own default with 127. The default now comes from the account's passwd
-    home (Get-PwshPyAccountCacheHome), as uv's cache does: no refusal, the tree there, none in the
+    home (Get-PwshPyElevatedCacheHome), as uv's cache does: no refusal, the tree there, none in the
     caller's directory. An empty PWSHPY_PACK_CACHE counts as unset (pwsh keeps an empty variable)."""
     caller = _cache_root(tmp_path / "caller-home", others_can_modify=True)
     runner, _, key = _cache_trust_runner(tmp_path)
@@ -6208,6 +6225,250 @@ def test_pwshpy_info_names_the_cache_an_elevated_posix_run_uses(tmp_path: Path) 
     assert result.returncode == 0, result.stdout + result.stderr
     own = tmp_path / "default-cache" / "pwshpy-pack" / key
     assert f"cache dir  : {own}" in result.stdout, result.stdout
+
+
+# --- Windows: every elevated run keeps its files in one machine folder only administrators can change ----
+# The four things an elevated run keeps (the unpacked payload, uv's cache, uv's managed Pythons, the empty
+# git configuration file) sat in the profile, where another account can be granted write access (an app's
+# sandbox group, on AppData and everything below it, measured on Windows 11), so the trust rule refused
+# every elevated run there. These tests replace only what Windows answers for a known folder: which one the
+# runner asks for, what it keeps where and how it judges it is the shipped code.
+
+#: BUILTIN\Guests, standing for the group an app added and granted write access to the profile.
+_SID_ANOTHER_GROUP = "S-1-5-32-546"
+#: The packed script under test: prints the interpreter and the GIT_CONFIG_GLOBAL it got.
+_ENTRY_REPORTING_MACHINE_FOLDER = _ENTRY_REPORTING_GIT_GLOBAL + _ENTRY_REPORTING_PYTHON
+
+
+class _WindowsFolders(NamedTuple):
+    """The known folders of one test, with the permissions Windows gives them: a Common Files only
+    administrators can change, in a Program Files of the same kind, on a drive whose root every signed-in
+    account may create folders in; and a profile whose AppData, with everything in it, another group may
+    modify."""
+
+    common_files: Path
+    local: Path
+    roaming: Path
+
+    @property
+    def machine(self) -> Path:
+        """The machine folder an elevated run keeps its files in."""
+        return self.common_files / "pwshpy"
+
+    def answers(self) -> dict[str, Path]:
+        """What the runner is told, by ``Environment.SpecialFolder`` name."""
+        return {
+            "ProgramFiles": self.common_files.parent,
+            "CommonProgramFiles": self.common_files,
+            "LocalApplicationData": self.local,
+            "ApplicationData": self.roaming,
+        }
+
+    def environment(self) -> dict[str, str]:
+        """The caller's variables: the profile's folders, no pack cache named, no Python download."""
+        return {
+            "LOCALAPPDATA": str(self.local),
+            "APPDATA": str(self.roaming),
+            "PWSHPY_PACK_CACHE": "",
+            "UV_PYTHON_INSTALL_DIR": str(self.roaming / "uv" / "python"),
+            "UV_PYTHON_DOWNLOADS": "never",
+        }
+
+
+def _windows_folders(tmp_path: Path) -> _WindowsFolders:
+    drive = _private_dir(tmp_path / "drive")
+    _icacls(drive, "/grant", "*S-1-5-11:(AD)")
+    common_files = _private_dir(drive / "Program Files" / "Common Files")
+    app_data = _user_writable_dir(tmp_path / "profile" / "AppData", sid=_SID_ANOTHER_GROUP)
+    folders = _WindowsFolders(common_files, app_data / "Local", app_data / "Roaming")
+    folders.local.mkdir()
+    folders.roaming.mkdir()
+    return folders
+
+
+def _known_folder_runner(
+    tmp_path: Path, folders: _WindowsFolders, *, elevated: str = "$true", source: str = _ENTRY_REPORTING_MACHINE_FOLDER
+) -> tuple[Path, str]:
+    """A runner judging everything itself, told ``folders`` as Windows' known folders, and its cache key."""
+    entry = tmp_path / "machine.py"
+    entry.write_text(source, encoding="utf-8")
+    manifest = pack_script(entry)
+    runner = _elevation_stand_in(
+        Path(manifest.output_path),
+        tmp_path / "machine_stand_in.ps1",
+        elevated=elevated,
+        judge_cache=True,
+        judge_uv_cache=True,
+        known_folders=folders.answers(),
+    )
+    return runner, manifest.payload_sha256[:16]
+
+
+def _run_machine(
+    tmp_path: Path, runner: Path, folders: _WindowsFolders, *arguments: str, pack_cache: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = folders.environment()
+    if pack_cache is not None:
+        env["PWSHPY_PACK_CACHE"] = str(pack_cache)
+    return _run_with_path(
+        tmp_path, runner, *arguments, path_first=[_UvLocation.directory], env=env, cwd=_clean_cwd(tmp_path)
+    )
+
+
+def _kept_in_the_profile(folders: _WindowsFolders) -> list[str]:
+    """What a run left in the profile of the things it keeps (pwsh keeps files of its own there)."""
+    names = ("pwshpy-pack", "pwshpy", "uv")
+    return [str(home / name) for home in (folders.local, folders.roaming) for name in names if (home / name).exists()]
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_uses_the_machine_folder_where_another_group_may_modify_the_profile(tmp_path: Path) -> None:
+    """On a PC where another group may modify AppData, an elevated run refused its own pack cache there
+    with 127 before it ran anything. It now keeps all four things in the machine folder and runs the
+    script, on the first run, which creates them, and on the second, which judges what the first left.
+    (The folder itself being created: the two tests of a run without it, below.)"""
+    managed = _needs_managed_python()
+    folders = _windows_folders(tmp_path)
+    machine = folders.machine
+    (machine / "uv").mkdir(parents=True)
+    (machine / "uv" / "python").symlink_to(managed, target_is_directory=True)
+    runner, key = _known_folder_runner(tmp_path, folders)
+    for _ in range(2):
+        result = _run_machine(tmp_path, runner, folders)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _reported_python(result) is not None, result.stdout + result.stderr
+        assert _reported_git_global(result) == str(machine / "empty.gitconfig"), result.stdout
+        assert (machine / "pwshpy-pack" / key / "machine.py").is_file(), result.stderr
+        assert f"pwshpy: uv caches in {machine / 'uv' / 'cache'}: " in result.stderr, result.stderr
+        assert any((machine / "uv" / "cache").iterdir()), result.stderr
+        assert _kept_in_the_profile(folders) == [], result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_unelevated_windows_run_keeps_its_pack_cache_in_the_profile(tmp_path: Path) -> None:
+    """Not elevated, nothing changed: the payload unpacks below LOCALAPPDATA, whoever else may change it,
+    and no machine folder is made."""
+    folders = _windows_folders(tmp_path)
+    runner, key = _known_folder_runner(tmp_path, folders, elevated="$false")
+    result = _run_machine(tmp_path, runner, folders)
+    assert (folders.local / "pwshpy-pack" / key / "machine.py").is_file(), result.stdout + result.stderr
+    assert list(folders.common_files.iterdir()) == [], result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_pwshpy_info_names_the_machine_folder_and_creates_nothing(tmp_path: Path) -> None:
+    """-PwshPyInfo on an elevated Windows run names the cache directory that run would use."""
+    folders = _windows_folders(tmp_path)
+    runner, key = _known_folder_runner(tmp_path, folders)
+    result = _run_machine(tmp_path, runner, folders, "-PwshPyInfo")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"cache dir  : {folders.machine / 'pwshpy-pack' / key}" in result.stdout, result.stdout
+    assert not folders.machine.exists()
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_makes_the_machine_folder_when_the_caller_names_the_pack_cache(tmp_path: Path) -> None:
+    """PWSHPY_PACK_CACHE still decides where the payload unpacks; the other three stay in the machine
+    folder, which this run makes for the empty git configuration file. No managed Python is there, so
+    the run then ends in uv's own message, naming the machine folder's directory to it."""
+    folders = _windows_folders(tmp_path)
+    runner, key = _known_folder_runner(tmp_path, folders)
+    named = _private_dir(tmp_path / "named-cache")
+    result = _run_machine(tmp_path, runner, folders, pack_cache=named)
+    assert (named / key / "machine.py").is_file(), result.stdout + result.stderr
+    empty = folders.machine / "empty.gitconfig"
+    assert empty.is_file() and empty.stat().st_size == 0, result.stderr
+    assert not (folders.machine / "pwshpy-pack").exists(), result.stderr
+    assert result.returncode == 2 and _NO_MANAGED_PYTHON in result.stderr, result.stdout + result.stderr
+    assert _kept_in_the_profile(folders) == [], result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize(
+    "planted",
+    ["owned-by-another-account", "another-group-may-modify", "junction-to-an-open-directory", "trusted-control"],
+)
+def test_an_elevated_run_refuses_a_machine_folder_another_account_made_or_may_change(
+    tmp_path: Path, planted: str
+) -> None:
+    """A machine folder that is there already is judged as every elevated path is, never taken over: one
+    another account owns, one another group may modify and a junction to a directory such a group may
+    modify each end the run with 127 naming the pack cache in it, before anything is written there. The
+    control, a folder of the administrators' own, is unpacked into."""
+    folders = _windows_folders(tmp_path)
+    marker = tmp_path / "ran.marker"
+    runner, key = _known_folder_runner(tmp_path, folders, source=f"open({str(marker)!r}, 'w').close()\n")
+    machine = folders.machine
+    if planted == "junction-to-an-open-directory":
+        _junction(machine, _user_writable_dir(tmp_path / "open", sid=_SID_ANOTHER_GROUP))
+    else:
+        machine.mkdir()
+    if planted == "owned-by-another-account":
+        if not _windows_elevated():
+            pytest.skip("only an administrator can give a directory to another account")
+        _icacls(machine, "/setowner", f"*{_other_user_sid()}")
+    elif planted == "another-group-may-modify":
+        _icacls(machine, "/grant", f"*{_SID_ANOTHER_GROUP}:(OI)(CI)M")
+    result = _run_machine(tmp_path, runner, folders)
+    cache = machine / "pwshpy-pack" / key
+    if planted == "trusted-control":
+        assert _CACHE_REFUSAL not in result.stderr, result.stderr
+        assert (cache / "machine.py").is_file(), result.stdout + result.stderr
+        return
+    assert result.returncode == 127, result.stdout + result.stderr
+    assert f"{_CACHE_REFUSAL}{cache}: " in result.stderr, result.stderr
+    assert list(machine.iterdir()) == [], "the elevated run wrote into a folder it cannot trust"
+    assert not marker.exists()
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_creates_no_machine_folder_below_a_linked_common_files(tmp_path: Path) -> None:
+    """[131]: the directory above the machine folder is judged before the folder is made in it, so a
+    junction there to a directory another group may modify gets nothing created at its target. The pack
+    cache is named, so the empty git configuration file is the first thing that needs the folder."""
+    folders = _windows_folders(tmp_path)
+    opened = _user_writable_dir(tmp_path / "open", sid=_SID_ANOTHER_GROUP)
+    folders.common_files.rmdir()
+    _junction(folders.common_files, opened)
+    runner, _ = _known_folder_runner(tmp_path, folders)
+    result = _run_machine(tmp_path, runner, folders, pack_cache=_private_dir(tmp_path / "named-cache"))
+    assert result.returncode == 127, result.stdout + result.stderr
+    assert f"{_GIT_GLOBAL_REFUSED} {folders.machine / 'empty.gitconfig'}: " in result.stderr, result.stderr
+    assert list(opened.iterdir()) == [], "the runner created its folder at the junction's target"
+
+
+#: The comment above the runner's own create of its empty git configuration file.
+_EMPTY_FILE_CREATE = "# CreateNew: fails rather than open whatever appeared at the path since it was looked at."
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_takes_the_empty_git_file_another_run_made_meanwhile(tmp_path: Path) -> None:
+    """Every elevated run on the machine shares the file, so two first runs can both find it missing: the
+    one whose create comes second judges the file the other made instead of refusing it with 127. The
+    other run is stood for by a create between this run's look and its own."""
+    folders = _windows_folders(tmp_path)
+    runner, _ = _known_folder_runner(tmp_path, folders)
+    text = runner.read_text(encoding="utf-8")
+    assert text.count(_EMPTY_FILE_CREATE) == 1
+    other_run = f"{_EMPTY_FILE_CREATE}\n            [IO.File]::Create($Path).Dispose()"
+    runner.write_text(text.replace(_EMPTY_FILE_CREATE, other_run), encoding="utf-8")
+    result = _run_machine(tmp_path, runner, folders, pack_cache=_private_dir(tmp_path / "named-cache"))
+    assert _GIT_GLOBAL_REFUSED not in result.stderr, result.stderr
+    assert f"pwshpy: setting GIT_CONFIG_GLOBAL={folders.machine / 'empty.gitconfig'}" in result.stderr, result.stderr
 
 
 @pytest.mark.local_only

@@ -1192,7 +1192,7 @@ function Get-PwshPyUvStepEnvironment {
     # that none of the caller's decides where uv comes from or how it is fetched. It reads UV_DOWNLOAD_URL,
     # INSTALLER_DOWNLOAD_URL and UV_INSTALLER_GITHUB_BASE_URL, among others. The variables that name such a
     # source go into $PwshPyUvStepDropped by their prefix, and are named when the installer is started
-    # (Start-PwshPyUvInstaller): a start that only reads its version runs nothing they could steer.
+    # (Invoke-PwshPyUvInstaller): a start that only reads its version runs nothing they could steer.
     $during = @{}
     $script:PwshPyUvStepDropped = @()
     foreach ($variable in @(Get-ChildItem -LiteralPath 'Env:')) {
@@ -1213,7 +1213,7 @@ function Get-PwshPyUvStepEnvironment {
     # caller's PATH directory, would run elevated.
     $during['PATH'] = @($system, (Join-Path $system 'WindowsPowerShell\v1.0'), $windows) -join ';'
     # The modules of the runner's own process, which downloads the installer with one of them; the
-    # installer's process gets its own (Start-PwshPyUvInstaller).
+    # installer's process gets its own (Invoke-PwshPyUvInstaller).
     $during['PSModulePath'] = Join-Path $PSHOME 'Modules'
     # uv's installer runs no uv (read in 0.14's); one that did would read the uv.toml below APPDATA, which can
     # name a proxy.
@@ -1491,7 +1491,7 @@ function Save-PwshPyUvInstaller {
     return $installer
 }
 
-function Start-PwshPyUvInstaller {
+function Invoke-PwshPyUvInstaller {
     param([string] $Installer)
 
     # Windows: runs the installer Save-PwshPyUvInstaller downloaded and deletes it; its lines are the output,
@@ -1540,14 +1540,14 @@ function Install-PwshPyMachineUv {
         Write-PwshPyFailure "pwshpy: refusing to install uv in ${directory}: $why (an elevated run installs uv only in a directory no other account can modify): take every other account's write access off the path named above"
         exit 127
     }
-    Invoke-PwshPyElevatedUvStep -Step { Start-PwshPyUvInstaller -Installer (Save-PwshPyUvInstaller) } | Out-Host
+    Invoke-PwshPyElevatedUvStep -Step { Invoke-PwshPyUvInstaller -Installer (Save-PwshPyUvInstaller) } | Out-Host
     # Not the end of the run: another elevated run may have installed uv there at the same time, whose
     # running uv.exe this installer cannot replace; the search that follows finds that one. The line
     # says why when it finds none: the installer's own go to the elevated window, which nobody sees.
     if ($LASTEXITCODE -ne 0) { Write-PwshPyNotice "pwshpy: uv's installer (from https://astral.sh/uv/install.ps1) failed with exit code $LASTEXITCODE" }
 }
 
-function Update-PwshPyMachineUv {
+function Sync-PwshPyMachineUv {
     param([string] $Newest)
 
     # Windows, elevated: brings the uv in the machine folder to the version uv's installer installs when that
@@ -1560,6 +1560,8 @@ function Update-PwshPyMachineUv {
     $machineUv = Join-Path (Get-PwshPyMachineUvDirectory) 'uv.exe'
     $why = Get-PwshPyDirChainDistrust -Path (Get-PwshPyMachineUvDirectory)
     if ($why) { return @{ Latest = ''; Why = "refusing to install uv in $(Get-PwshPyMachineUvDirectory): $why" } }
+    # The step block below reads $have from this function's scope.
+    $have = @{ Version = $Newest }
     $update = @{ Latest = ''; Why = '' }
     $saved = $ErrorActionPreference
     $global:LASTEXITCODE = 0
@@ -1569,8 +1571,8 @@ function Update-PwshPyMachineUv {
             $installer = Save-PwshPyUvInstaller -TimeoutSec 30
             $update.Latest = Get-PwshPyInstallerVersion -Installer $installer
             if ($update.Latest) {
-                if (Test-PwshPyVersionAtLeast -Version $Newest -Minimum $update.Latest) { return }
-            } elseif (Test-PwshPyVersionAtLeast -Version $Newest -Minimum $PwshPyMinUv) {
+                if (Test-PwshPyVersionAtLeast -Version $have.Version -Minimum $update.Latest) { return }
+            } elseif (Test-PwshPyVersionAtLeast -Version $have.Version -Minimum $PwshPyMinUv) {
                 throw "uv's installer names no version this runner can read"
             }
             # The installer cannot replace a running uv.exe, and would download it at every start until then.
@@ -1582,7 +1584,7 @@ function Update-PwshPyMachineUv {
                 }
             }
             $ErrorActionPreference = 'Continue'
-            Start-PwshPyUvInstaller -Installer $installer 2>&1
+            Invoke-PwshPyUvInstaller -Installer $installer 2>&1
         })
         if ($LASTEXITCODE -ne 0) {
             $said = @($lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
@@ -1620,7 +1622,7 @@ function Resolve-PwshPyElevatedUv {
     $isMachineUv = $Uv -eq $machineUv
     $before = if ($isMachineUv) { $Version } else { Get-PwshPyMachineUvVersion }
     $newest = if ($before -and -not (Test-PwshPyVersionAtLeast -Version $Version -Minimum $before)) { $before } else { $Version }
-    $update = Update-PwshPyMachineUv -Newest $newest
+    $update = Sync-PwshPyMachineUv -Newest $newest
     $why = $update.Why
     $now = $before
     if ($why -or -not $update.Latest -or -not (Test-PwshPyVersionAtLeast -Version $newest -Minimum $update.Latest)) {
@@ -1663,7 +1665,7 @@ function Install-PwshPyUv {
         # The installer's lines go to the console, never into this function's output: a caller that takes a
         # value from its own pipeline (Resolve-PwshPyCurrentUv returns the uv path) would otherwise get
         # "downloading uv ... everything's installed!" in front of the path.
-        Start-PwshPyUvInstaller -Installer (Save-PwshPyUvInstaller) | Out-Host
+        Invoke-PwshPyUvInstaller -Installer (Save-PwshPyUvInstaller) | Out-Host
         # The installer's own change to the account's PATH reaches only programs started later.
         $script:PwshPyCallerPath = (Join-Path $env:USERPROFILE '.local\bin') + [IO.Path]::PathSeparator + $script:PwshPyCallerPath
         $env:PATH = $script:PwshPyCallerPath

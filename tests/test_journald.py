@@ -78,6 +78,45 @@ def test_marshal_entry_missing_fields_are_safe() -> None:
     assert record.time_created is None
 
 
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("raw", "text"),
+    [
+        (b"caf\xe9 closed", "caf\ufffd closed"),
+        (["first", "second"], "first\nsecond"),
+        (["ok", b"\xff"], "ok\n\ufffd"),
+        ("", ""),
+    ],
+)
+def test_a_message_the_journal_hands_back_raw_or_repeated_is_text(raw: object, text: str) -> None:
+    """systemd-python returns undecodable bytes as they are, and a field logged twice as a list."""
+    assert to_entry("System", {"MESSAGE": raw}).message == text
+
+
+@pytest.mark.os_agnostic
+def test_a_raw_or_repeated_name_field_reads_as_text() -> None:
+    """The provider and the host never show a Python bytes or list literal."""
+    record = to_entry("System", {"SYSLOG_IDENTIFIER": ["app", "app2"], "_HOSTNAME": b"b\xffx"})
+    assert record.provider_name == "app\napp2"
+    assert record.machine_name == "b\ufffdx"
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(
+    ("raw", "level"),
+    [
+        ([3, 6], EventLevel.ERROR),
+        ([6, 3], EventLevel.ERROR),
+        (b"urgent", EventLevel.UNKNOWN),
+        ([b"urgent", 4], EventLevel.WARNING),
+        (None, EventLevel.INFORMATION),
+    ],
+)
+def test_a_raw_or_repeated_priority_does_not_end_the_stream(raw: object, level: EventLevel) -> None:
+    """The most severe readable PRIORITY counts; one that is no number is UNKNOWN."""
+    assert to_entry("System", {"PRIORITY": raw}).level is level
+
+
 @pytest.mark.os_linux
 @pytest.mark.local_only
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="journald is Linux-only")

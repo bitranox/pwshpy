@@ -22,7 +22,7 @@ import importlib
 import sys
 from collections.abc import Iterator, Mapping
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
 
 from ...domain.enums import EventLevel
 from ...domain.errors import PlatformUnsupportedError
@@ -90,12 +90,52 @@ def to_event_level(priority: int) -> EventLevel:
     return EventLevel.VERBOSE  # 7 debug
 
 
+def _field_values(value: object) -> list[object]:
+    """A journal field as the list of its values: a field an entry holds twice arrives as a list."""
+    return list(cast("list[object]", value)) if isinstance(value, list) else [value]
+
+
+def _field_text(value: object) -> str:
+    """A journal field as text, whatever the program that logged it wrote.
+
+    systemd-python returns the raw bytes of a value that is not UTF-8, and a list when an entry holds
+    the field more than once. Any local program can log such an entry, so neither may end the
+    stream: undecodable bytes read as U+FFFD, repeated values as one line each.
+
+    Example:
+        >>> _field_text("up"), _field_text(b"up"), _field_text(["a", "b"])
+        ('up', 'up', 'a\\nb')
+    """
+    return "\n".join(
+        item.decode("utf-8", errors="replace") if isinstance(item, bytes) else str(item)
+        for item in _field_values(value)
+    )
+
+
+def _entry_level(value: object) -> EventLevel:
+    """The level of an entry's ``PRIORITY`` field; the most severe one when it is repeated.
+
+    A value that is no number is a priority syslog does not define, so it reads as
+    :attr:`EventLevel.UNKNOWN`; an entry without the field is informational.
+
+    Example:
+        >>> _entry_level(None).value, _entry_level([6, 3]).value, _entry_level(b"urgent").value
+        ('Information', 'Error', 'Unknown')
+    """
+    if value is None:
+        return to_event_level(_DEFAULT_PRIORITY)
+    numbers = [item for item in _field_values(value) if isinstance(item, int)]
+    defined = [number for number in numbers if _EMERG <= number <= _DEBUG]
+    return to_event_level(min(defined)) if defined else EventLevel.UNKNOWN
+
+
 def to_entry(log_name: str, entry: Mapping[str, Any]) -> EventLogEntry:
     """Marshal one journal-entry mapping into an :class:`EventLogEntry`.
 
     journald exposes no stable numeric record/event id (its identity is the string cursor),
     so ``record_id`` and ``event_id`` are 0; the useful fields - time, level, provider, host,
-    uid, message - all map. The timestamp is normalized to aware UTC.
+    uid, message - all map. The timestamp is normalized to aware UTC. A field that is not UTF-8 or that
+    the entry holds more than once still reads as text (:func:`_field_text`).
 
     Example:
         >>> from datetime import datetime, timezone
@@ -107,18 +147,20 @@ def to_entry(log_name: str, entry: Mapping[str, Any]) -> EventLogEntry:
     """
     timestamp = entry.get("__REALTIME_TIMESTAMP")
     time_created = timestamp.astimezone(timezone.utc) if isinstance(timestamp, datetime) else None
-    priority = entry.get("PRIORITY", _DEFAULT_PRIORITY)
     uid = entry.get("_UID")
+    message = entry.get("MESSAGE")
     return EventLogEntry(
         log_name=log_name,
         record_id=0,
         event_id=0,
-        level=to_event_level(int(priority) if priority is not None else _DEFAULT_PRIORITY),
-        provider_name=str(entry.get("SYSLOG_IDENTIFIER") or entry.get("_SYSTEMD_UNIT") or entry.get("_COMM") or ""),
+        level=_entry_level(entry.get("PRIORITY")),
+        provider_name=_field_text(
+            entry.get("SYSLOG_IDENTIFIER") or entry.get("_SYSTEMD_UNIT") or entry.get("_COMM") or ""
+        ),
         time_created=time_created,
-        machine_name=str(entry.get("_HOSTNAME") or ""),
-        user_id=None if uid is None else str(uid),
-        message=entry.get("MESSAGE"),
+        machine_name=_field_text(entry.get("_HOSTNAME") or ""),
+        user_id=None if uid is None else _field_text(uid),
+        message=None if message is None else _field_text(message),
     )
 
 

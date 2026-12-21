@@ -71,6 +71,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   `INSTALLER_`, `AXOUPDATER_` or `CARGO_DIST_` that is left out is named on stderr. Where the way out is
   a proxy only these variables name, an elevated run can therefore no longer install or update uv, as a
   root run on Linux and macOS already could not: install uv beforehand.
+- `get_win_event` on Linux ended with a `ValidationError`, `TypeError` or `ValueError` at the first
+  journal entry whose message is not valid UTF-8, or that holds its message or priority more than
+  once. Such a message now reads as text (undecodable bytes as U+FFFD, repeated values one per
+  line), the most severe repeated priority counts, and a priority that is no number gives the level
+  `Unknown`.
 
 ## [1.22.0] - 2026-12-20
 

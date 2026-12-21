@@ -603,7 +603,8 @@ Details worth knowing:
   without delivering a file counted as failed (`exited 0 with nothing downloaded`). On Windows the
   runner downloads `https://astral.sh/uv/install.ps1` itself (`Invoke-RestMethod`) into `TEMP`, an
   elevated run into its own private one (see below); a failed download ends the run with PowerShell's
-  own error and exit code 1, or 70 from the child of `-PwshPyElevate`.
+  own error and exit code 1, or 70 from the child of `-PwshPyElevate`. An elevated run that only looks
+  for a newer uv than the one it has goes on without it (see below).
   Behind a proxy, a root run therefore needs uv installed for root beforehand, or the proxy set in
   root's own `~/.curlrc` (curl) or `/etc/wgetrc` or `~/.wgetrc` (wget); the caller's
   `https_proxy`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE` do not apply, the system's CA

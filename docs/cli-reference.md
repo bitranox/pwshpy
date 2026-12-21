@@ -443,7 +443,8 @@ import reveals), `--with PKG` (repeatable extra dependency), `--root DIR`, `--fo
 admin rights, as its `-PwshPyElevate` / `--pwshpy-elevate` switch does; the manifest's `elevate`
 field reports it, and `unpack` reads it back), `--min-uv X.Y.Z|auto|none` (the oldest uv the runner
 runs the script with: the uv it finds gets `uv self update` at every start, and when that leaves it
-older the runner installs a current uv; `auto`, the default, records the version of the uv the packing
+older the runner installs a current uv (elevated on Windows it installs a newer one into its machine
+folder instead, see [Power Tools](power-tools.md)); `auto`, the default, records the version of the uv the packing
 machine runs, or none, with a warning on stderr, when it finds no uv; `none` records none; the
 manifest's `min_uv` field reports it). Third-party
 dependencies come from the entry's PEP 723 block or `--with`; they are never inferred from import

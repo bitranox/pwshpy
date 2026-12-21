@@ -427,8 +427,9 @@ runs the script with the first uv of the minimum or later the search then finds 
 also passing the trust rule below); without one the run stops with exit code 127, naming the version
 found, the minimum and the remedy. A uv the installer has just put there is not updated again.
 `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` changes nothing about uv: no update, a uv at or
-above the minimum runs (also one found further on, as above), an older one stops the run with 127. A
-`-PwshPyUv` / `--pwshpy-uv` path is used as given; a runner with no minimum never asks uv's version
+above the minimum runs (also one found further on, as above), an older one stops the run with 127.
+Elevated on Windows the runner keeps uv current in another way, without `uv self update`, described
+below. A `-PwshPyUv` / `--pwshpy-uv` path is used as given; a runner with no minimum never asks uv's version
 and never updates it.
 
 On the recipient's side the artefact takes a few switches of its own; everything else is forwarded
@@ -650,29 +651,38 @@ Details worth knowing:
   judges the folder that holds the one it creates in: for `Program Files` that is the drive's root,
   where every signed-in account may create folders. `PWSHPY_PACK_CACHE` still decides where the
   payload unpacks.
-- **Elevated on Windows, uv is installed and updated there too.** A uv in the profile that passes
+- **Elevated on Windows, uv is installed there too.** A uv in the profile that passes
   the check above still runs. One that does not is skipped with its `pwshpy: skipping uv at` line,
   and when no other is found the run installs uv into `<Program Files>\Common Files\pwshpy\uv\bin`
   instead of `%USERPROFILE%\.local\bin`, where the same account could change it again. uv's
   installer is told so by `UV_INSTALL_DIR`, and by `UV_NO_MODIFY_PATH` to leave your `PATH` as it
   is; every later elevated run finds that uv by itself, and puts its folder in front of the `PATH`
-  the script gets. The install receipt, by which `uv self update` knows where an update comes from,
-  is in the `uv` folder beside it, so the one of a uv in your profile stays valid. An elevated run
-  follows a receipt only when no other account can modify it: otherwise it writes `pwshpy: uv
-  self update was not run (its install receipt <path>: ...)`, and runs that uv as it is or, when it
-  is older than the packed minimum, installs one in the machine folder. The same line and outcome
-  follow on a volume with short (8.3) file names switched off: `uv self update` cannot start its
-  installer from a path with a space, as every one below `Program Files` has, and the runner names
-  that folder to it by its short name. They follow too when another account can modify the account's
-  `Documents\WindowsPowerShell` (where Windows keeps `Documents`, a network share always counting),
-  anything in it, or a module directory the registry's `PSModulePath` names: `uv self update` starts a
-  Windows PowerShell that runs the profile scripts and loads the modules there. The runner's own
-  process and uv's installer load built-in modules only. Neither the installer nor the update gets any
-  of your variables that could name another source for uv: each one starting with `UV_`, `INSTALLER_`,
-  `AXOUPDATER_` or `CARGO_DIST_` is left out for them with a `pwshpy: not passing <NAME> to uv's
-  installer or uv self update` line (the script's own run still gets those that are not on the list
-  below), no proxy variable is used and `uv self update` reads no `uv.toml`. Behind a proxy only those
-  variables name, uv must therefore be installed beforehand.
+  the script gets. The install receipt is in the `uv` folder beside it, so the one of a uv in your
+  profile stays valid. The installer gets none of your variables that could name another source for
+  uv: each one starting with `UV_`, `INSTALLER_`, `AXOUPDATER_` or `CARGO_DIST_` is left out for it with
+  a `pwshpy: not passing <NAME> to uv's installer` line (the script's own run still gets those that are
+  not on the list below), and no proxy variable is used. Behind a proxy only those variables name, uv
+  must therefore be installed beforehand.
+- **Elevated on Windows, uv is kept current without `uv self update`.** That command starts a Windows
+  PowerShell that runs the profile scripts and loads the modules of the account's `Documents` folder,
+  which another account may be able to change, and nothing outside uv can stop it. So an elevated run
+  of a file packed with a minimum never runs it. At every start it downloads uv's installer script
+  (about 20 KB, given up after 30 s) and reads the version it names. When that is not later than the
+  uv the run has, the script is deleted unrun and nothing is written. When it is, the runner runs the
+  installer for the machine folder and uses that uv. A trusted uv elsewhere, in `Program Files` for
+  example, is left as it is: `pwshpy: the uv at <path> is uv <old> and is left as it is; running uv
+  <new> at <path>` names both at every start until that one is as new (one older than the packed
+  minimum gives way without a line once the newer uv is there, as above). When the check or the
+  installation fails, or another run is using the `uv.exe` to replace, `pwshpy: could not check for
+  or install a newer uv (<why>); running the uv at <path> as uv <version>` says so and the script
+  runs; when that uv is older than the packed minimum, the run ends with exit code 127 instead.
+- **Elevated on Windows, no PowerShell module of the account's own is loaded.** The runner's own
+  process loads built-in modules only, from its first line on. uv's installer runs in Windows
+  PowerShell 5.1 without profile scripts, takes every built-in command from Windows' own module folder
+  and gets no module folder you or the registry name. What happens before the runner's first line it
+  cannot decide: `-PwshPyElevate` starts it with `-NoProfile`, and so should you (`pwsh -NoProfile -File
+  tool.ps1`), because a PowerShell you start elevated without it has run the profile scripts of its
+  `Documents` folder by then.
 - **Elevated on Windows, temporary files are private.** uv's installer unpacks the new `uv.exe` in
   `TEMP` before it copies it, and uv, git and a package's build backend may run programs from there,
   while the profile's `Temp` is a folder another account may be able to change. So `TEMP`, `TMP` and

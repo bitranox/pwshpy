@@ -21,7 +21,6 @@ and the uv-absent test (it blanks ``PATH``/``HOME``, which can break process cre
 from __future__ import annotations
 
 import atexit
-import contextlib
 import ctypes
 import functools
 import http.server
@@ -29,15 +28,16 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import IO, Any, ClassVar, NamedTuple, cast
+from typing import IO, ClassVar, NamedTuple, cast
 
 import pytest
 from elevation_doubles import (
@@ -56,7 +56,6 @@ from elevation_doubles import (
     PS1_INSTALLER_DOWNLOADERS,
     PS_SINGLE_QUOTES,
     REAL_ACCOUNT_CACHE_GROUP,
-    REGISTERED_MODULES_ENV,
     RUNNING_AS_ROOT,
     UV_SOURCE_VARIABLES,
     data_home,
@@ -4097,7 +4096,8 @@ def test_a_managed_python_directory_climbing_to_a_share_root_is_refused_with_the
 
 #: The runner's download of uv's installer, the one line a test of the installation replaces.
 _UV_INSTALLER_DOWNLOAD = (
-    "Invoke-RestMethod -Uri 'https://astral.sh/uv/install.ps1' -UseBasicParsing -OutFile $installer"
+    "$null = Invoke-RestMethod -Uri 'https://astral.sh/uv/install.ps1' -UseBasicParsing -OutFile $installer"
+    " -TimeoutSec $TimeoutSec"
 )
 
 
@@ -6298,7 +6298,6 @@ class _WindowsFolders(NamedTuple):
             "CommonProgramFiles": self.common_files,
             "LocalApplicationData": self.local,
             "ApplicationData": self.roaming,
-            "MyDocuments": self.documents,
         }
 
     def environment(self) -> dict[str, str]:
@@ -6652,11 +6651,14 @@ print("modules:" + os.environ.get("PSModulePath", ""))
 #: A local stand-in for uv's Windows installer (read in uv 0.14's): it unpacks uv below TEMP, copies it from
 #: there to UV_INSTALL_DIR or, without one, <profile>\.local\bin, leaves the archive in TEMP and writes the
 #: receipt below XDG_CONFIG_HOME or LOCALAPPDATA. It records its own path and the environment it got, and
-#: asks every address a variable names for the download (the real one asks the first). Its first command is
-#: one a planted module replaces: once a built-in module is loaded, no other is looked for.
-_UV_INSTALLER_STAND_IN = r"""$null = Join-Path 'a' 'b'
+#: asks every address a variable names for the download (the real one asks the first). ``@VERSION@`` is the
+#: line by which the real one names the uv it installs. Its first command is one a planted module replaces:
+#: once a built-in module is loaded, no other is looked for.
+_UV_INSTALLER_STAND_IN = r"""@VERSION@
+$null = Join-Path 'a' 'b'
 $record = @{ script = $PSCommandPath; temp = [IO.Path]::GetTempPath() }
-foreach ($name in 'PATH', 'UV_INSTALL_DIR', 'UV_NO_MODIFY_PATH', 'UV_UNMANAGED_INSTALL', 'XDG_CONFIG_HOME') {
+foreach ($name in 'PATH', 'PSModulePath', 'UV_INSTALL_DIR', 'UV_NO_MODIFY_PATH', 'UV_UNMANAGED_INSTALL',
+    'XDG_CONFIG_HOME') {
     $record[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 $record['names'] = @(Get-ChildItem -LiteralPath 'Env:' | ForEach-Object { $_.Name })
@@ -6756,6 +6758,10 @@ def _exe_calls(uv: Path) -> list[tuple[str, dict[str, str]]]:
     return calls
 
 
+#: The line by which uv's Windows installers, from 0.4 to 0.14, name the uv they install.
+_INSTALLER_NAMES = "$app_version = '99.0.0'"
+
+
 class _InstallRun(NamedTuple):
     """One PC whose profile another group may modify, and a runner whose uv installer is a local stand-in."""
 
@@ -6811,14 +6817,12 @@ def _install_run(
     installs: Path,
     min_uv: str = "none",
     elevated: bool = True,
-    documents: Path | None = None,
+    names: str = _INSTALLER_NAMES,
     download: bool = True,
 ) -> _InstallRun:
-    """``documents`` is what Windows names as Documents in place of the profile's own; ``download=False``
-    keeps the runner's own download of the installer."""
+    """``names`` is the line by which the installer names its version; ``download=False`` keeps the runner's
+    own download of the installer."""
     folders = _windows_folders(tmp_path)
-    if documents is not None:
-        folders = folders._replace(documents=documents)
     (folders.machine / "uv").mkdir(parents=True)
     (folders.machine / "uv" / "python").symlink_to(_needs_managed_python(), target_is_directory=True)
     runner, _ = _known_folder_runner(
@@ -6831,6 +6835,7 @@ def _install_run(
     record = tmp_path / "installer-ran.json"
     installer = tmp_path / "local-uv-install.ps1"
     text = _UV_INSTALLER_STAND_IN.replace("@RECORD@", ps_literal(record)).replace("@UV@", ps_literal(installs))
+    text = text.replace("@VERSION@", names)
     installer.write_text(text, encoding="utf-8-sig")
     if download:
         _with_local_uv_installer(runner, installer)
@@ -6921,99 +6926,6 @@ def test_an_elevated_run_lets_uv_keep_temporary_files_only_where_administrators_
 @pytest.mark.local_only
 @pytest.mark.os_windows
 @_WINDOWS_ONLY
-@pytest.mark.parametrize("where", ["machine-folder", "a-folder-of-the-accounts-own"])
-def test_an_elevated_run_updates_uv_by_a_receipt_no_other_account_can_change(tmp_path: Path, where: str) -> None:
-    """`uv self update` downloads and runs what its receipt names, unpacks it below TEMP and starts the installer as a
-    bare `powershell` looked up on PATH, with its path unquoted: TEMP is named by its short name, since the
-    machine folder is below Program Files and PowerShell ends a command at a space. For a uv in the machine
-    folder the receipt there is the one named to uv, never the one in LOCALAPPDATA another group may modify; for
-    one the account installed elsewhere it is its own. TEMP is private, and PATH holds Windows' own directories
-    only."""
-    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
-    if where == "machine-folder":
-        directory, receipts = arranged.machine_uv.parent, arranged.folders.machine / "uv"
-        planted = arranged.folders.local / "uv"
-        planted.mkdir()
-        (planted / "uv-receipt.json").write_text("another account's", encoding="utf-8")
-        config = tmp_path / "no-config-here"
-        path_first: list[Path] = []
-    else:
-        directory = _private_dir(tmp_path / "own") / "bin"
-        config = _private_dir(tmp_path / "config")
-        receipts = config / "uv"
-        receipts.mkdir()
-        path_first = [directory]
-    (receipts / "uv-receipt.json").write_text("its own", encoding="utf-8")
-    uv = _uv_exe_stand_in(directory, version=_OLD_UV, updates_to=_CURRENT_UV)
-    result = arranged.run(tmp_path, *path_first, XDG_CONFIG_HOME=str(config), AXOUPDATER_CONFIG_WORKING_DIR="1")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"pwshpy: uv self update brought the uv at {uv} from {_OLD_UV} to {_CURRENT_UV}" in result.stderr
-    [update] = [env for call, env in _exe_calls(uv) if call == "self update"]
-    assert update["AXOUPDATER_CONFIG_PATH"] == str(receipts), update
-    assert "AXOUPDATER_CONFIG_WORKING_DIR" not in update, update
-    assert update["XDG_CONFIG_HOME"] == str(receipts.parent), update
-    assert Path(update["TEMP"]).parent.samefile(arranged.private_temp) and update["TMP"] == update["TEMP"], update
-    windows = Path(os.environ["SYSTEMROOT"])
-    outside = [
-        entry for entry in update["PATH"].split(os.pathsep) if not _below(entry.lower(), Path(str(windows).lower()))
-    ]
-    assert outside == [] and shutil.which("powershell", path=update["PATH"]) is not None, update["PATH"]
-    assert list(arranged.private_temp.iterdir()) == [], "the update's directory was left behind"
-    [last] = [env for call, env in _exe_calls(uv) if call.startswith("run ")]
-    assert last["XDG_CONFIG_HOME"] == str(config) and "AXOUPDATER_CONFIG_PATH" not in last, last
-    assert not arranged.record.exists(), "the runner ran uv's installer"
-
-
-@pytest.mark.local_only
-@pytest.mark.os_windows
-@_WINDOWS_ONLY
-def test_an_elevated_run_replaces_an_old_uv_where_windows_keeps_no_short_names(tmp_path: Path) -> None:
-    """A volume with 8.3 names switched off has no name without a space for the private temporary directory,
-    so `uv self update` could only fail. It is not run, one line says why, and an old uv in the machine
-    folder is replaced by uv's installer, which the runner starts with its path quoted."""
-    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
-    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
-    old = _uv_exe_stand_in(arranged.machine_uv.parent, version=_OLD_UV, updates_to=_CURRENT_UV)
-    fsutil = str(Path(os.environ["SYSTEMROOT"]) / "System32" / "fsutil.exe")
-    removed = subprocess.run(  # noqa: S603 - fixed argv, fsutil at its system path
-        [fsutil, "file", "setshortname", str(arranged.folders.machine.parent), ""], capture_output=True, check=False
-    )
-    assert removed.returncode == 0, removed.stdout + removed.stderr
-    result = arranged.run(tmp_path)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "self update" not in [call for call, _ in _exe_calls(old)], _exe_calls(old)
-    refused = f"uv self update was not run (it cannot start its installer from {arranged.private_temp}, "
-    assert refused in result.stderr, result.stderr
-    assert arranged.installed()["UV_INSTALL_DIR"] == str(arranged.machine_uv.parent)
-    assert _same(Path(_reported(result, "uv")), arranged.machine_uv), result.stdout + result.stderr
-
-
-@pytest.mark.local_only
-@pytest.mark.os_windows
-@_WINDOWS_ONLY
-def test_an_elevated_run_never_updates_uv_by_a_receipt_another_group_may_modify(tmp_path: Path) -> None:
-    """A trusted uv whose receipt is in a LOCALAPPDATA another group may modify: that group could name the
-    repository the update downloads and runs elevated. The update is not run, one line says why, and the
-    uv, older than the packed minimum, gives way to one installed into the machine folder."""
-    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
-    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
-    old = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_OLD_UV, updates_to=_CURRENT_UV)
-    receipt = arranged.folders.local / "uv" / "uv-receipt.json"
-    receipt.parent.mkdir()
-    receipt.write_text("another account's", encoding="utf-8")
-    result = arranged.run(tmp_path, old.parent, XDG_CONFIG_HOME="")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "self update" not in [call for call, _ in _exe_calls(old)], _exe_calls(old)
-    refused = f"uv self update was not run (its install receipt {receipt}: "
-    [line] = [line for line in result.stderr.splitlines() if refused in line]
-    assert f"lets {_SID_ANOTHER_GROUP} change it" in line and "installing a current uv" in line, line
-    assert arranged.installed()["UV_INSTALL_DIR"] == str(arranged.machine_uv.parent)
-    assert _same(Path(_reported(result, "uv")), arranged.machine_uv), result.stdout + result.stderr
-
-
-@pytest.mark.local_only
-@pytest.mark.os_windows
-@_WINDOWS_ONLY
 def test_an_elevated_run_installs_no_uv_where_another_group_may_modify_it(tmp_path: Path) -> None:
     """The install directory is judged before the installer is downloaded: one another group may modify
     ends the run with 127 naming it, and nothing is written there."""
@@ -7025,9 +6937,224 @@ def test_an_elevated_run_installs_no_uv_where_another_group_may_modify_it(tmp_pa
     assert not arranged.record.exists() and list(opened.iterdir()) == [], result.stderr
 
 
+# --- Windows: an elevated run keeps the uv in the machine folder current ----------------------------------
+# `uv self update` starts its installer as a bare `powershell` without -NoProfile, so an elevated run never
+# runs it: it reads the version uv's installer names and, when that is later, runs the installer itself.
+
+#: A uv that meets the packed minimum and is older than the one the installer stand-in names.
+_NEWER_THAN_THE_MINIMUM = "60.0.0"
+
+
+def _uv_lines(result: subprocess.CompletedProcess[str]) -> list[str]:
+    """The runner's stderr lines that say something about the uv it chose, not the ones about variables."""
+    others = ("setting ", "ignoring ", "not passing ", "uv caches in ", "skipping uv at ")
+    return [
+        line
+        for line in result.stderr.splitlines()
+        if line.startswith("pwshpy: ") and not line.startswith(tuple(f"pwshpy: {other}" for other in others))
+    ]
+
+
+def _self_updates(*uvs: Path) -> list[str]:
+    return [str(uv) for uv in uvs for call, _ in _exe_calls(uv) if call.startswith("self ")]
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("where", ["machine-folder", "elsewhere"])
+def test_an_elevated_run_installs_no_uv_when_the_installer_names_none_newer(tmp_path: Path, where: str) -> None:
+    """Every start asks which uv is current, so a start with nothing newer must download no uv and say
+    nothing: the installer is read for its version and deleted without being run."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
+    directory = arranged.machine_uv.parent if where == "machine-folder" else _private_dir(tmp_path / "own") / "bin"
+    uv = _uv_exe_stand_in(directory, version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    result = arranged.run(tmp_path, directory)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not arranged.record.exists(), "uv's installer ran"
+    assert _self_updates(uv) == [] and _uv_lines(result) == [], result.stderr
+    assert "not passing" not in result.stderr, "a variable was named though no installer ran"
+    assert _same(Path(_reported(result, "uv")), uv), result.stdout + result.stderr
+    assert list(arranged.private_temp.iterdir()) == [], "the installer that was read was left behind"
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("too_old", [False, True], ids=["meets-the-minimum", "too-old"])
+@pytest.mark.parametrize("where", ["machine-folder", "elsewhere"])
+def test_an_elevated_run_installs_a_newer_uv_in_the_machine_folder_only(
+    tmp_path: Path, where: str, too_old: bool
+) -> None:
+    """A newer uv is installed into the machine folder and runs the script, never by `uv self update`. A
+    trusted uv elsewhere (in Program Files, say) is left as it is, and one line names both. The next start
+    installs nothing."""
+    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
+    version = _OLD_UV if too_old else _NEWER_THAN_THE_MINIMUM
+    in_machine_folder = where == "machine-folder"
+    directory = arranged.machine_uv.parent if in_machine_folder else _private_dir(tmp_path / "own") / "bin"
+    uv = _uv_exe_stand_in(directory, version=version, updates_to=_CURRENT_UV)
+    before = uv.read_bytes()
+    result = arranged.run(tmp_path, directory)
+    assert result.returncode == 0, result.stdout + result.stderr
+    installed = arranged.installed()
+    assert installed["UV_INSTALL_DIR"] == str(arranged.machine_uv.parent), installed
+    assert _below(installed["script"], arranged.private_temp), installed
+    assert _self_updates(uv, arranged.machine_uv) == []
+    assert _same(Path(_reported(result, "uv")), arranged.machine_uv), result.stdout + result.stderr
+    left = f"pwshpy: the uv at {uv} is uv {version} and is left as it is; running uv {_CURRENT_UV} at"
+    updated = f"pwshpy: updated the uv at {uv} from {version} to {_CURRENT_UV}"
+    line = updated if in_machine_folder else f"{left} {arranged.machine_uv}"
+    assert _uv_lines(result) == [line], result.stderr
+    assert "everything's installed!" not in result.stdout, "the installer's lines are in the script's output"
+    assert in_machine_folder or uv.read_bytes() == before, "the uv elsewhere was replaced"
+    assert list(arranged.private_temp.iterdir()) == [], "the installer's directory was left behind"
+    arranged.record.unlink()
+    again = arranged.run(tmp_path, directory)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert not arranged.record.exists(), "the next start installed uv again"
+    assert _same(Path(_reported(again, "uv")), arranged.machine_uv), again.stdout + again.stderr
+
+
+def _without_network(arranged: _InstallRun) -> str:
+    text = arranged.runner.read_text(encoding="utf-8")
+    copied = [line for line in text.splitlines() if line.strip().startswith("Copy-Item") and "$installer" in line]
+    assert len(copied) == 1
+    arranged.runner.write_text(text.replace(copied[0], "    throw 'no network here'"), encoding="utf-8")
+    return "no network here"
+
+
+def _with_a_failing_installer(arranged: _InstallRun) -> str:
+    installer = arranged.runner.parent / "local-uv-install.ps1"
+    installer.write_text(f"{_INSTALLER_NAMES}\nWrite-Output 'the disk is full'\nexit 3\n", encoding="utf-8-sig")
+    return "uv's installer failed with exit code 3: the disk is full"
+
+
+def _with_an_installer_that_installs_nothing(arranged: _InstallRun) -> str:
+    installer = arranged.runner.parent / "local-uv-install.ps1"
+    installer.write_text(f"{_INSTALLER_NAMES}\nexit 0\n", encoding="utf-8-sig")
+    return f"uv's installer left no uv {_CURRENT_UV} at {arranged.machine_uv}"
+
+
+def _with_an_open_uv_directory(arranged: _InstallRun) -> str:
+    _user_writable_dir(arranged.machine_uv.parent, sid=_SID_ANOTHER_GROUP)
+    return f"refusing to install uv in {arranged.machine_uv.parent}: "
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("too_old", [False, True], ids=["meets-the-minimum", "too-old"])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        _without_network,
+        _with_a_failing_installer,
+        _with_an_installer_that_installs_nothing,
+        _with_an_open_uv_directory,
+    ],
+)
+def test_an_elevated_run_goes_on_with_the_uv_it_has_when_none_newer_can_be_installed(
+    tmp_path: Path, broken: Callable[[_InstallRun], str], too_old: bool
+) -> None:
+    """A check or an installation that fails is one line saying why, and the trusted uv runs the script; one
+    older than the packed minimum ends the run with 127 instead. Never `uv self update` as a way out."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
+    version = _OLD_UV if too_old else _NEWER_THAN_THE_MINIMUM
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=version, updates_to=_CURRENT_UV)
+    why = broken(arranged)
+    result = arranged.run(tmp_path, uv.parent)
+    assert _self_updates(uv) == [] and not arranged.record.exists()
+    [line] = _uv_lines(result)
+    assert why in line, line
+    if too_old:
+        assert result.returncode == 127, result.stdout + result.stderr
+        assert line.startswith(f"pwshpy: uv {_OLD_UV} at {uv} is older than {_MIN_UV}"), line
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert line.endswith(f"; running the uv at {uv} as uv {version}"), line
+    assert _same(Path(_reported(result, "uv")), uv), result.stdout + result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("too_old", [False, True], ids=["meets-the-minimum", "too-old"])
+def test_an_elevated_run_installs_a_uv_whose_version_it_cannot_read_only_when_it_needs_one(
+    tmp_path: Path, too_old: bool
+) -> None:
+    """Should uv's installer name its version in another form one day, a run whose uv is good enough keeps
+    it and says so, rather than installing one at every start; a run whose uv is too old installs one."""
+    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV, names="$version = [version]'99.0.0'")
+    version = _OLD_UV if too_old else _NEWER_THAN_THE_MINIMUM
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=version, updates_to=_CURRENT_UV)
+    result = arranged.run(tmp_path, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert arranged.record.is_file() is too_old, result.stderr
+    assert _same(Path(_reported(result, "uv")), arranged.machine_uv if too_old else uv), result.stderr
+    assert ("names no version this runner can read" in result.stderr) is not too_old, result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_downloads_no_uv_over_one_another_run_is_using(tmp_path: Path) -> None:
+    """Windows replaces no running uv.exe, so a long elevated script would have every other start download a
+    uv it cannot put in place. The run sees that first, says so and goes on with the uv it has."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
+    uv = _uv_exe_stand_in(arranged.machine_uv.parent, version=_NEWER_THAN_THE_MINIMUM, updates_to=_CURRENT_UV)
+    with uv.open("rb"):
+        result = arranged.run(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not arranged.record.exists(), "uv's installer ran"
+    [line] = _uv_lines(result)
+    assert f"({uv} is in use by another run)" in line, line
+    assert _same(Path(_reported(result, "uv")), uv), result.stdout + result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_takes_the_uv_another_run_installed_meanwhile(tmp_path: Path) -> None:
+    """Two starts at once install the same uv; the slower one's installer can fail on the other's running
+    uv.exe. What counts is the uv that is there afterwards."""
+    fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
+    with (tmp_path / "local-uv-install.ps1").open("a", encoding="utf-8") as installer:
+        installer.write("exit 1\n")
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_OLD_UV, updates_to=_CURRENT_UV)
+    result = arranged.run(tmp_path, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "exit code 1" not in result.stderr, result.stderr
+    assert _same(Path(_reported(result, "uv")), arranged.machine_uv), result.stdout + result.stderr
+
+
+@pytest.mark.local_only
+@pytest.mark.os_windows
+@_WINDOWS_ONLY
+def test_an_elevated_run_waits_only_so_long_for_uvs_installer(tmp_path: Path) -> None:
+    """The check runs at every start, so a network that takes the request and never answers must not hold
+    the script up for ever. The runner's own limit is shortened here."""
+    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV, download=False)
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_CURRENT_UV, updates_to=_CURRENT_UV)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        text = arranged.runner.read_text(encoding="utf-8")
+        address = f"-Uri 'http://127.0.0.1:{silent.getsockname()[1]}/install.ps1'"
+        for real, ours in (("-Uri 'https://astral.sh/uv/install.ps1'", address), ("-TimeoutSec 30", "-TimeoutSec 2")):
+            assert text.count(real) == 1
+            text = text.replace(real, ours)
+        arranged.runner.write_text(text, encoding="utf-8")
+        result = arranged.run(tmp_path, uv.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pwshpy: could not check for or install a newer uv (" in result.stderr, result.stderr
+    assert _same(Path(_reported(result, "uv")), uv), result.stdout + result.stderr
+
+
 # --- Windows: what an elevated run's PowerShell processes load, and which variables choose uv -------------
-# uv's updater starts its installer as a bare `powershell` without -NoProfile, pwsh 7 puts the account's own
-# module folder first in any process, and uv's installer and updater read variables that name another source.
+# pwsh 7 puts the account's own module folder first in any process, uv's updater starts a PowerShell that
+# loads the profile scripts too, and uv's installer reads variables that name another source.
 
 #: A module whose commands stand in front of the built-in ones they hand on to, and a profile script: each
 #: writes a line saying which process loaded it. ``@MARK@`` is the file.
@@ -7090,119 +7217,66 @@ def _open_to_another_group(path: Path) -> None:
     _icacls(path, "/grant", f"*{_SID_ANOTHER_GROUP}:{grant}")
 
 
+def _module_path_of_the_installer(arranged: _InstallRun) -> list[str]:
+    return str(arranged.installed()["PSModulePath"]).split(os.pathsep)
+
+
 @pytest.mark.local_only
 @pytest.mark.os_windows
 @_WINDOWS_ONLY
-@pytest.mark.parametrize("too_old", [False, True], ids=["meets-the-minimum", "too-old"])
-@pytest.mark.parametrize(
-    "opened",
-    [
-        "WindowsPowerShell",
-        "WindowsPowerShell/profile.ps1",
-        "WindowsPowerShell/Modules/PwshPyShadow/PwshPyShadow.psm1",
-        "",
-    ],
-    ids=["folder", "profile-script", "module-file", "documents"],
-)
-def test_an_elevated_run_updates_no_uv_when_another_group_may_change_what_its_powershell_loads(
-    tmp_path: Path, opened: str, too_old: bool
-) -> None:
-    """`uv self update` starts its installer as a bare `powershell`, which runs the profile scripts and
-    loads the modules of the account's Documents\\WindowsPowerShell, elevated. When another group may change
-    that folder, a file in it or the folder above, the update is not run and one line says why; the uv runs
-    as it is, or gives way to one installed into the machine folder. Nothing planted there runs."""
+@pytest.mark.parametrize("elevated", [True, False], ids=["elevated", "not-elevated"])
+def test_an_elevated_run_loads_nothing_from_documents_while_it_updates_uv(tmp_path: Path, elevated: bool) -> None:
+    """Another group may change the account's Documents, where a profile script and a module are planted.
+    Elevated, neither the runner nor the installer it starts loads them, and `uv self update`, whose
+    PowerShell would, is not run. Not elevated, the control, it is run and loads both, so finding none
+    loaded in the elevated run means something."""
+    if elevated and not _host_elevated():
+        pytest.skip("only a process with an administrator token narrows pwsh 7's own module path")
     fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
-    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
+    arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV, elevated=elevated)
     mark = tmp_path / "loaded.txt"
     _plant_powershell_folders(arranged.folders.documents, mark)
     _needs_a_live_plant(str(shutil.which("powershell")), arranged.profile, mark)
-    target = arranged.folders.documents / opened
-    _open_to_another_group(target)
-    version = _OLD_UV if too_old else _CURRENT_UV
-    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=version, updates_to=_CURRENT_UV)
-    result = arranged.run(tmp_path, uv.parent)
-    assert _loaded(mark) == [], result.stderr
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "self update" not in [call for call, _ in _exe_calls(uv)], _exe_calls(uv)
-    [line] = [line for line in result.stderr.splitlines() if "uv self update was not run (" in line]
-    assert "loads profile scripts and modules" in line and f"{target} lets {_SID_ANOTHER_GROUP} change it" in line, line
-    ran = arranged.machine_uv if too_old else uv
-    assert _same(Path(_reported(result, "uv")), ran), result.stdout + result.stderr
-    assert arranged.record.is_file() is too_old, result.stdout
-
-
-@pytest.mark.local_only
-@pytest.mark.os_windows
-@_WINDOWS_ONLY
-def test_an_elevated_run_updates_uv_when_only_the_account_can_change_its_powershell_folder(tmp_path: Path) -> None:
-    """An account whose Documents only it, SYSTEM and Administrators can change keeps its update, and what
-    that account put there itself still runs, as in every PowerShell it starts. This is also what the test
-    above would see if the update ran there."""
-    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
-    mark = tmp_path / "loaded.txt"
-    _plant_powershell_folders(arranged.folders.documents, mark)
-    _needs_a_live_plant(str(shutil.which("powershell")), arranged.profile, mark)
+    _open_to_another_group(arranged.folders.documents)
     uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_OLD_UV, updates_to=_CURRENT_UV)
-    result = arranged.run(tmp_path, uv.parent)
+    powershell_home = Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0"
+    result = arranged.run(tmp_path, uv.parent, powershell_home)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"pwshpy: uv self update brought the uv at {uv} from {_OLD_UV} to {_CURRENT_UV}" in result.stderr
     loaded = _loaded(mark)
-    assert {line.partition("|")[0] for line in loaded} == {"profile", "module"}, loaded
-    assert all("installer.ps1" in line for line in loaded), loaded
+    if elevated:
+        assert loaded == [] and _self_updates(uv) == [], result.stderr
+        assert _same(Path(_reported(result, "uv")), arranged.machine_uv), result.stdout + result.stderr
+        return
+    assert _self_updates(uv) == [str(uv)] and not arranged.record.exists(), result.stderr
+    by_the_update = {line.partition("|")[0] for line in loaded if "installer.ps1" in line}
+    assert by_the_update == {"profile", "module"}, loaded
 
 
 @pytest.mark.local_only
 @pytest.mark.os_windows
 @_WINDOWS_ONLY
-def test_an_elevated_run_judges_the_documents_folder_windows_names(tmp_path: Path) -> None:
-    """Documents can be moved (OneDrive, a share), so the folder judged is the one Windows names, never the
-    one below USERPROFILE, which is left open to another group here. A private one elsewhere keeps the
-    update; one on a share is refused like every path on a share, whatever its server says of it."""
-    private = _private_dir(tmp_path / "moved")
-    arranged = _install_run(
-        tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV, documents=private / "Documents"
-    )
-    _user_writable_dir(arranged.profile / "Documents" / "WindowsPowerShell", sid=_SID_ANOTHER_GROUP)
-    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_CURRENT_UV, updates_to=_CURRENT_UV)
-    result = arranged.run(tmp_path, uv.parent)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "self update" in [call for call, _ in _exe_calls(uv)], result.stderr
-    text = arranged.runner.read_text(encoding="utf-8")
-    here, share = ps_literal(private / "Documents"), ps_literal(_admin_share(private) + r"\Documents")
-    assert text.count(here) == 1
-    arranged.runner.write_text(text.replace(here, share), encoding="utf-8")
-    Path(f"{uv}.calls").unlink()
-    result = arranged.run(tmp_path, uv.parent)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "self update" not in [call for call, _ in _exe_calls(uv)], result.stderr
-    [line] = [line for line in result.stderr.splitlines() if "uv self update was not run (" in line]
-    assert _NETWORK_PATH in line, line
-
-
-@pytest.mark.local_only
-@pytest.mark.os_windows
-@_WINDOWS_ONLY
-@pytest.mark.parametrize("scope", ["User", "Machine"])
-def test_an_elevated_run_updates_no_uv_when_the_registry_names_an_open_module_directory(
-    tmp_path: Path, scope: str
+@pytest.mark.parametrize("uv_is_there", [False, True], ids=["install", "update"])
+def test_uvs_installer_gets_windows_own_module_directory_first_and_no_registered_one(
+    tmp_path: Path, uv_is_there: bool
 ) -> None:
-    """uv takes PSModulePath out of the environment of the PowerShell it starts, which then reads the one the
-    registry holds for the account or the machine. A directory there that another group may change
-    refuses the update; the control, the same one before it is opened, does not."""
-    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
-    modules = _private_dir(tmp_path / "modules")
-    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_CURRENT_UV, updates_to=_CURRENT_UV)
-    env = {REGISTERED_MODULES_ENV + scope: rf"%PWSHPY_TEST_ROOT%\{modules.name}", "PWSHPY_TEST_ROOT": str(tmp_path)}
-    updates: list[bool] = []
-    for opened in (False, True):
-        if opened:
-            _open_to_another_group(modules)
-        result = arranged.run(tmp_path, uv.parent, **env)
-        assert result.returncode == 0, result.stdout + result.stderr
-        updates.append("self update" in [call for call, _ in _exe_calls(uv)])
-        Path(f"{uv}.calls").unlink()
-        assert (f"{modules} lets {_SID_ANOTHER_GROUP} change it" in result.stderr) is opened, result.stderr
-    assert updates == [True, False]
+    """The module path of the installer's process names 5.1's own directory first, so every built-in command
+    comes from there, and after it only the one Windows PowerShell adds by itself below Program Files.
+    None the caller or the registry names is in it, whichever PowerShell runs the file."""
+    arranged = _install_run(
+        tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV if uv_is_there else "none"
+    )
+    if uv_is_there:
+        _uv_exe_stand_in(arranged.machine_uv.parent, version=_NEWER_THAN_THE_MINIMUM, updates_to=_CURRENT_UV)
+    # Windows PowerShell adds the real Program Files, whatever the runner is told.
+    text = arranged.runner.read_text(encoding="utf-8")
+    asked = "Get-PwshPyTestKnownFolder -Folder ([Environment+SpecialFolder]::ProgramFiles)"
+    assert text.count(asked) == 1
+    arranged.runner.write_text(text.replace(asked, ps_literal(os.environ["PROGRAMFILES"])), encoding="utf-8")
+    arranged.run(tmp_path, PSModulePath=str(tmp_path / "the-callers"))
+    own = Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "Modules"
+    shared = Path(os.environ["PROGRAMFILES"]) / "WindowsPowerShell" / "Modules"
+    path = [entry.lower() for entry in _module_path_of_the_installer(arranged)]
+    assert path == [str(own).lower(), str(shared).lower()], path
 
 
 @pytest.mark.local_only
@@ -7302,22 +7376,18 @@ def test_an_elevated_run_lets_no_variable_choose_where_uv_is_installed_from(
 @pytest.mark.local_only
 @pytest.mark.os_windows
 @_WINDOWS_ONLY
-def test_an_elevated_run_lets_no_variable_choose_where_uv_is_updated_from(tmp_path: Path) -> None:
-    """`uv self update` reads the installer's variables and more of its own, and hands them all to the
-    installer it starts; it also reads the uv.toml below APPDATA, which can name a proxy. An update that
-    fails is followed by an install, and a variable both would have read is named once."""
+def test_an_elevated_run_lets_no_variable_choose_where_a_newer_uv_comes_from(tmp_path: Path) -> None:
+    """The check and the installation of a newer uv get none of the caller's variables either, and each one
+    that would have named a source, a proxy or a certificate is named once."""
     fresh = _uv_exe_stand_in(tmp_path / "staged", version=_CURRENT_UV, updates_to=_CURRENT_UV)
     arranged = _install_run(tmp_path, installs=fresh, min_uv=_MIN_UV)
-    # Updated to a version that is still too old, so the run installs one as well.
-    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_OLD_UV, updates_to=_OLD_UV)
+    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_OLD_UV, updates_to=_CURRENT_UV)
     sources = (*_INSTALLER_SOURCES, "UV_ASTRAL_MIRROR_URL", "AXOUPDATER_APP_NAME", "CARGO_DIST_FORCE_INSTALL_DIR")
     others = {"HTTPS_PROXY": "http://127.0.0.1:9", "UV_INSECURE_HOST": "x", "CARGO_HOME": "x"}
     result = arranged.run(tmp_path, uv.parent, **dict.fromkeys(sources, "http://127.0.0.1:9"), **others)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert arranged.record.is_file(), result.stdout
-    [update] = [env for call, env in _exe_calls(uv) if call == "self update"]
-    assert not (set(sources) | set(others)) & set(update), update
-    assert update["UV_NO_CONFIG"] == "1", update
+    names = {str(name).upper() for name in cast("list[str]", arranged.installed()["names"])}
+    assert not (set(sources) | set(others)) & names, names
     for name in (*sources, "HTTPS_PROXY", "UV_INSECURE_HOST"):
         named = [line for line in result.stderr.splitlines() if re.search(rf"(ignoring|passing) {name}\b", line)]
         assert len(named) == 1, result.stderr
@@ -7346,83 +7416,6 @@ def test_an_elevated_run_downloads_uvs_installer_past_the_callers_proxy(
     assert asked == ([] if elevated else ["http://uv-installer.invalid/install.ps1"]), result.stderr
     assert ("pwshpy: ignoring HTTP_PROXY: " in result.stderr) is elevated, result.stderr
     assert result.returncode != 0, result.stdout
-
-
-class _SyncRegistration(ctypes.Structure):
-    """CF_SYNC_REGISTRATION, by which a program names itself the provider of a cloud folder."""
-
-    _fields_ = (
-        ("size", ctypes.c_uint32),
-        ("name", ctypes.c_wchar_p),
-        ("version", ctypes.c_wchar_p),
-        ("identity", ctypes.c_void_p),
-        ("identity_length", ctypes.c_uint32),
-        ("file_identity", ctypes.c_void_p),
-        ("file_identity_length", ctypes.c_uint32),
-        ("provider", ctypes.c_ubyte * 16),
-    )
-
-
-@contextlib.contextmanager
-def _cloud_folder(root: Path, *entries: Path) -> Generator[None, None, None]:
-    """``entries`` below ``root`` made what OneDrive makes of a synced file or folder (a placeholder with
-    its content on disk), through Windows' own Cloud Files API; or a skip where it is missing."""
-    if sys.platform != "win32":
-        pytest.skip("needs Windows' Cloud Files API")
-    try:
-        api = ctypes.WinDLL("cldapi")
-    except OSError as exc:
-        pytest.skip(f"no Cloud Files API: {exc}")
-    registration = _SyncRegistration(name="pwshpy-test", version="1")
-    registration.size = ctypes.sizeof(registration)
-    registration.provider[0] = 1
-    # CF_SYNC_POLICIES: full hydration, always-full population, the defaults for the rest.
-    policies = (ctypes.c_uint32 * 6)(24, 2, 3, 0, 0, 0)
-    registered = api.CfRegisterSyncRoot(
-        ctypes.c_wchar_p(str(root)), ctypes.byref(registration), ctypes.byref(policies), 0
-    )
-    if registered != 0:
-        pytest.skip(f"the Cloud Files API refuses {root}: 0x{registered & 0xFFFFFFFF:08x}")
-    try:
-        kernel = cast("Any", ctypes.WinDLL("kernel32", use_last_error=True))
-        kernel.CreateFileW.restype = ctypes.c_void_p
-        for entry in entries:
-            handle = ctypes.c_void_p(
-                kernel.CreateFileW(ctypes.c_wchar_p(str(entry)), 0x40000000, 7, None, 3, 0x02200000, None)
-            )
-            assert handle.value not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()
-            converted = api.CfConvertToPlaceholder(handle, b"id", 2, 1, None, None)
-            kernel.CloseHandle(handle)
-            assert converted == 0, f"{entry}: 0x{converted & 0xFFFFFFFF:08x}"
-        yield
-    finally:
-        api.CfUnregisterSyncRoot(ctypes.c_wchar_p(str(root)))
-
-
-@pytest.mark.local_only
-@pytest.mark.os_windows
-@_WINDOWS_ONLY
-@pytest.mark.parametrize("opened", ["", "Tool", "Tool/Tool.psm1"], ids=["none", "folder", "file"])
-def test_an_elevated_run_judges_a_synced_module_as_the_file_or_folder_it_is(tmp_path: Path, opened: str) -> None:
-    """A Documents folder OneDrive keeps holds files and folders that are reparse points, not links. One only
-    the account can change keeps the update; one another group may write is refused as any other is, and
-    a folder is entered, so a file below it is judged too."""
-    arranged = _install_run(tmp_path, installs=_UvLocation.directory / "uv.exe", min_uv=_MIN_UV)
-    modules = arranged.folders.documents / "WindowsPowerShell" / "Modules"
-    tool = modules / "Tool"
-    tool.mkdir(parents=True)
-    script = tool / "Tool.psm1"
-    script.write_text("", encoding="utf-8")
-    uv = _uv_exe_stand_in(_private_dir(tmp_path / "own") / "bin", version=_CURRENT_UV, updates_to=_CURRENT_UV)
-    if opened:
-        # Write access to the data alone, no right that would delete or take over the entry itself.
-        _icacls(modules / opened, "/grant", f"*{_SID_ANOTHER_GROUP}:(WD,AD)")
-    with _cloud_folder(arranged.folders.documents, script, tool):
-        result = arranged.run(tmp_path, uv.parent)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert ("self update" in [call for call, _ in _exe_calls(uv)]) is (not opened), result.stderr
-    if opened:
-        assert f"{modules / opened} lets {_SID_ANOTHER_GROUP} change it" in result.stderr, result.stderr
 
 
 #: The comment above the runner's own create of its empty git configuration file.

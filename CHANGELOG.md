@@ -26,10 +26,15 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
   machine folder (`<Program Files>\Common Files\pwshpy\uv\bin`) instead of
   `%USERPROFILE%\.local\bin`, and leaves the account's `PATH` as it is; the packed script finds that
   uv in front of its `PATH`. A uv elsewhere that passes the check still runs.
-- Packed `.ps1` runner, elevated on Windows: uv, git, uv's installer and `uv self update` keep their
-  temporary files in the machine folder (`pwshpy-tmp`), which only SYSTEM and Administrators can read
-  or change, as a root run on Linux and macOS does below root's home. The script gets the caller's
-  `TEMP` and `TMP` back.
+- Packed `.ps1` runner, elevated on Windows, packed with a minimum uv version: it no longer runs
+  `uv self update`. At every start it reads the version uv's installer script names (about 20 KB) and,
+  when that is later than the uv it has, installs that one into the machine folder and runs it. A uv
+  anywhere else is left as it is, and one line on stderr names both. When the check or the
+  installation fails, one line says why and the uv it has runs, or the run ends with exit code 127
+  when that one is older than the packed minimum.
+- Packed `.ps1` runner, elevated on Windows: uv, git and uv's installer keep their temporary files
+  in the machine folder (`pwshpy-tmp`), which only SYSTEM and Administrators can read or change, as a
+  root run on Linux and macOS does below root's home. The script gets the caller's `TEMP` and `TMP` back.
 
 ### Fixed
 
@@ -45,29 +50,22 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - Packed `.ps1` runner, elevated on Windows: another account able to modify the caller's `TEMP` could
   replace uv's installer, or the `uv.exe` it unpacks, between its download and its elevated start; one
   able to modify `LOCALAPPDATA` could name another source for `uv self update` in uv's install receipt.
-  An elevated run now follows only a receipt no other account can modify, and writes a line when it
-  does not run the update. `uv self update` also starts Windows' own `powershell`, never one from the
-  caller's `PATH`.
 - Packed `.ps1` runner, elevated on Windows: `uv self update` starts a Windows PowerShell that runs the
   profile scripts and loads the modules of the account's `Documents\WindowsPowerShell`, so another
-  account able to modify that folder could have its code run elevated. An elevated run now updates uv
-  only when no other account can modify that folder (wherever Windows keeps `Documents`), anything in
-  it, or a module directory the registry names; otherwise it writes `pwshpy: uv self update was not run
-  (...)` and runs that uv as it is or, when it is older than the packed minimum, installs one in the
-  machine folder. A `Documents` folder on a network share counts as one others can modify.
+  account able to modify that folder could have its code run elevated.
 - Packed `.ps1` runner, elevated on Windows with pwsh 7: the runner's own process and uv's installer
-  could load a module from the account's `Documents\PowerShell\Modules` in place of a built-in one. Both
-  now load built-in modules only, and the installer runs in Windows PowerShell 5.1. The packed script
-  still gets the module path of its caller.
+  could load a module from the account's `Documents\PowerShell\Modules` in place of a built-in one. The
+  runner's process now loads built-in modules only. The installer runs in Windows PowerShell 5.1,
+  takes every built-in command from Windows' own module folder and loads no module from a folder the
+  caller or the registry names. The packed script still gets the module path of its caller.
 - Packed `.ps1` runner, elevated on Windows: the caller's variables could decide where uv itself comes
-  from. uv's installer and `uv self update` got all of them, `UV_DOWNLOAD_URL`, `INSTALLER_DOWNLOAD_URL`
-  and the proxy ones included, because an elevated run dropped its list only after uv was installed or
-  updated. Now both get none of the caller's variables but those that name the account and the machine,
-  `uv self update` reads no `uv.toml`, and the runner downloads the installer without the caller's
-  proxy. Each variable starting with `UV_`, `INSTALLER_`, `AXOUPDATER_` or `CARGO_DIST_` that is left out
-  is named once on stderr. Where the way out is a proxy only these variables name, an elevated run can
-  therefore no longer install or update uv, as a root run on Linux and macOS already could not:
-  install uv beforehand.
+  from. uv's installer got all of them, `UV_DOWNLOAD_URL`, `INSTALLER_DOWNLOAD_URL` and the proxy ones
+  included, because an elevated run dropped its list only after uv was installed. Now it gets none of
+  the caller's variables but those that name the account and the machine, and the runner downloads the
+  installer without the caller's proxy. When the installer runs, each variable starting with `UV_`,
+  `INSTALLER_`, `AXOUPDATER_` or `CARGO_DIST_` that is left out is named on stderr. Where the way out is
+  a proxy only these variables name, an elevated run can therefore no longer install or update uv, as a
+  root run on Linux and macOS already could not: install uv beforehand.
 
 ## [1.22.0] - 2026-12-20
 

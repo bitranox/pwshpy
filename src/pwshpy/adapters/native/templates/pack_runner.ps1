@@ -175,7 +175,7 @@ $PwshPyUvArgsRelative = @(@@PWSHPY_UV_ARGS_RELATIVE@@)
 $PwshPyPythonRequest = @@PWSHPY_PYTHON_REQUEST@@
 # The oldest uv this file runs the script with, X.Y.Z ('' for none; `pwshpy pack --min-uv`, by default the
 # version of the uv that packed it). A uv that knows no download of the Python the script needs fails
-# with "No download found for request", so the uv found is self-updated at every start and replaced
+# with "No download found for request", so the uv found is kept current at every start and replaced
 # when still older (Resolve-PwshPyCurrentUv; elevated on Windows Resolve-PwshPyElevatedUv). With none recorded, uv's version is never asked.
 $PwshPyMinUv = @@PWSHPY_MIN_UV@@
 # $true when the packed script has a git source (pack-time detection, which errs towards $true): an
@@ -3197,7 +3197,7 @@ try {
             $PwshPyUv = $PwshPyUvPin
         } else {
             $PwshPyUv = Get-PwshPyUvPath -Elevated $PwshPyElevatedRun
-            # A pin above is used as given; with a packed minimum a found uv is self-updated, and
+            # A pin above is used as given; with a packed minimum a found uv is kept current, and
             # replaced when still older.
             if ($PwshPyUv -and $PwshPyMinUv) {
                 $PwshPyUv = Resolve-PwshPyCurrentUv -Uv $PwshPyUv -Elevated $PwshPyElevatedRun -NoInstall $PwshPyNoInstallUv

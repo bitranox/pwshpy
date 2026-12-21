@@ -2,9 +2,26 @@
 
 [Back to the README](../README.md) | **Prev:** [Power Tools](power-tools.md) | **Next:** [Backends & Platforms](backends-and-platforms.md)
 
-The `pwshpy` command mirrors the library: same names, same surface. For a full cmdlet-by-cmdlet
-translation table (grouped by theme, Python API and CLI in separate columns), see
-[COMMANDS.md](../COMMANDS.md).
+The `pwshpy` command covers most of the library, and a command has the name of its `ps` method,
+except these: `env` is `ps.environment()`, `get_content` is `ps.get_content_lines()`, `pack` and
+`unpack` are `ps.pack_script()` and `ps.unpack_script()`, and `is-elevated` is `ps.is_elevated()`.
+`get_credential`, `write_records`, `write_text_stream` and `require_elevation` exist only in the
+library. For a full cmdlet-by-cmdlet translation table (grouped by theme, Python API and CLI in
+separate columns), see [COMMANDS.md](../COMMANDS.md).
+
+## Global options
+
+These belong to `pwshpy` itself, so they go before the command: `pwshpy --elevate stop_service NAME`.
+
+| Option                           | Effect                                                                                            |
+|----------------------------------|---------------------------------------------------------------------------------------------------|
+| `--version`                      | print the version and exit                                                                        |
+| `--traceback` / `--no-traceback` | show the full Python traceback of an error, or only its message (the default)                     |
+| `--profile NAME`                 | load the configuration of a named profile                                                         |
+| `--set SECTION.KEY=VALUE`        | override one configuration setting (repeatable)                                                   |
+| `--env-file FILE`                | read this `.env` file instead of searching upward for one                                         |
+| `--elevate`                      | run the command elevated, through UAC or `sudo`, if it is not already; exit 77 if that is refused |
+| `-h` / `--help`                  | show the help; every command has its own                                                          |
 
 ## Portable record commands
 
@@ -61,8 +78,10 @@ At a terminal the human table fits the terminal's width and may shorten long cel
 redirected (`pwshpy env | grep PATH`, `> out.txt`), it is as wide as its content instead, up to
 8192 columns, so no cell is cut: every value is whole, and a value without line breaks stays on one
 line. A table wider than 8192 columns folds its long values onto further lines rather than dropping
-characters, breaking a value that holds spaces at a space. The table is for reading: use `--jsonl`
-when a script needs a value's exact bytes. An explicit `COLUMNS` in
+characters, breaking a value that holds spaces at a space. The table stops after 1000 rows and says
+so in a last line, piped or not, so `pwshpy get_child_item -r DIR | grep NAME` can miss an entry. The
+table is for reading: use `--jsonl`, which has no such limit, when a script needs every record or a
+value's exact bytes. An explicit `COLUMNS` in
 the environment still sets the width in both cases. Piped or redirected, the table's frame is ASCII
 (`+`, `-`, `|`) on every OS, so a reader that decodes the pipe in a legacy code page never garbles
 it; at a terminal the table keeps its box-drawing frame. A nested record (`get_scheduled_task`'s
@@ -91,7 +110,11 @@ list or mapping prints as it is.
 | `pwshpy get_windows_image PATH`   | images inside a WIM file                    | stdlib + defusedxml (WIM header + XML) |
 
 `test_path` prints `True` or `False` rather than a record (no `--json`) and exits 0 when `PATH`
-exists, 1 when it does not; `-q` prints nothing, so only the exit code answers.
+exists, 1 when it does not; `-q` / `--quiet` prints nothing, so only the exit code answers.
+
+`test_connection HOST [-p PORT]` opens a TCP connection (default port 443); it sends no ICMP ping, so
+a host that is up but does not listen on that port reads as unreachable. It exits 0 either way: read
+the record's `reachable` field, not the exit code.
 
 `get_process` names a process as psutil does, so two Windows pseudo-processes differ from
 `Get-Process`: the memory compression store is `MemCompression` (`Get-Process`:
@@ -138,7 +161,8 @@ are display only. `integrity_level` is the token's mandatory label (`Untrusted` 
 warning naming it: on Windows a folder whose tasks or subfolders it may not list, or a protected or
 corrupt task; on Linux a refused unit-file listing or a timer unit systemd will not load or read. So a
 non-elevated caller still lists everything it can read. `--strict` turns each such skip into an
-error: the command exits 1 with one `NativeCallError` line on stderr naming the folder, task or unit.
+error with one line on stderr naming the folder, task or unit: `NativeAccessDeniedError` and exit 13
+(5 on Windows) when access was denied, `NativeCallError` and exit 1 for any other cause.
 Use it when "not listed" has to mean "does not exist", for example to check that a task was really
 deleted. The listing streams, so the records before the unreadable item are already written: with
 `--jsonl` they stay valid lines, with `--json` a failure on the first item leaves stdout empty and a
@@ -148,26 +172,26 @@ either mode; a running one is still listed.
 
 `get_scheduled_task --task-name NAME [--folder PATH]` lists nothing: it reads the one task `NAME` in
 `--folder` (default root; on Windows a trailing backslash, the form `task_path` carries, is
-accepted). A folder elsewhere that the caller cannot read never affects the answer. A task that
-does not exist prints nothing (`--json`: `[]`) and exits 0, with `--strict` too. Every other
-failure is skipped with a warning, or with `--strict` exits 1 with `NativeCallError`: on Windows any
-error opening the folder or the task other than not-found (HRESULT 0x80070002) - access denied on
-the folder, a name the scheduler refuses (0x8007007B), a scheduler error - and a found task that
-cannot be read; on Linux a refused `LoadUnit` or `LoadState` read, or a unit file whose ownership
-marker cannot be read. `NAME` is the task's own name: an empty one, or one with a folder part,
-exits 1 with `ConfigurationError`. Windows matches the name without regard to case and echoes the
-spelling you passed in `task_name` and `task_path`. On Linux `--folder` is ignored and the answer is
-the task's `.timer`, else an on-demand task pwshpy registered: a `.service` with no `.timer` counts
-only when its unit file carries pwshpy's `X-PwshPy=` marker in `[Unit]`, so a system daemon such as
-`ssh` or `cron` is no task. Such an on-demand task is found by name although the listing, timers
-only, leaves it out. A masked unit counts as absent unless it is running, and an alias as absent,
-as in the listing. The suffix is optional, and `job.service` names the task `job`, so it answers
-with the timer record when `job` has a timer.
+accepted). A folder elsewhere that the caller cannot read never affects the answer. A task that does
+not exist prints `No records.` (`--jsonl`: nothing, `--json`: `[]`) and exits 0, with `--strict`
+too. Every other failure is skipped with a warning, or with `--strict` is an error with the exit
+codes above: on Windows any error opening the folder or the task other than not-found (HRESULT
+0x80070002) - access denied on the folder, a name the scheduler refuses (0x8007007B), a scheduler
+error - and a found task that cannot be read; on Linux a refused `LoadUnit` or `LoadState` read, or
+a unit file whose ownership marker cannot be read. `NAME` is the task's own name: an empty one, or
+one with a folder part, exits 1 with `ConfigurationError`. Windows matches the name without regard
+to case and echoes the spelling you passed in `task_name` and `task_path`. On Linux `--folder` is
+ignored and the answer is the task's `.timer`, else an on-demand task pwshpy registered: a
+`.service` with no `.timer` counts only when its unit file carries pwshpy's `X-PwshPy=` marker in
+`[Unit]`, so a system daemon such as `ssh` or `cron` is no task. Such an on-demand task is found by
+name although the listing, timers only, leaves it out. A masked unit counts as absent unless it is
+running, and an alias as absent, as in the listing. The suffix is optional, and `job.service` names
+the task `job`, so it answers with the timer record when `job` has a timer.
 
 `get_service [--strict]` follows the same contract. On Linux it skips, with a warning naming it, a
 refused unit-file listing (then no stopped, unloaded service is listed) or a service unit systemd
-will not load or whose load state it will not read; `--strict` exits 1 with one `NativeCallError`
-line on stderr naming the unit instead, with the same `--jsonl` / `--json` output as above. On
+will not load or whose load state it will not read; `--strict` makes that an error naming the unit
+instead, with the same exit codes and the same `--jsonl` / `--json` output as above. On
 Windows the listing drops no service, so `--strict` changes nothing there: a service whose
 configuration the caller may not query is still listed, with `start_type` null. Services systemd
 reports as not-found or masked (and stopped), aliases, templates and stale unit files are no services
@@ -197,7 +221,10 @@ read-only WMI method on each instance `--where` selects (a static method once, o
 streams one record per call: `class_name`, `method_name`, `instance_path`, `return_value` and
 `out_parameters`. Only the methods on pwshpy's read-only allowlist run (see
 [Library usage](library-usage.md#read-only-cim-methods-invoke_cim_method)); any other exits non-zero
-with `CimMethodNotAllowedError` before WMI is contacted. An `--arg` value is typed from the method's
+with `CimMethodNotAllowedError` before WMI is contacted. The list is per namespace, and the default is
+`root/cimv2`: `Win32_Tpm` needs `--namespace root/cimv2/Security/MicrosoftTpm`,
+`Win32_EncryptableVolume` `--namespace root/cimv2/Security/MicrosoftVolumeEncryption` and `StdRegProv`
+`--namespace root/default`. An `--arg` / `-a` value is typed from the method's
 schema, and a malformed `--arg` is a usage error (exit 2) that does not repeat the given text.
 
 `pwshpy get_shortcut PATH` shows a shortcut (`.lnk`) as Windows reads it: `target` with environment
@@ -241,28 +268,32 @@ polkit on Linux). The library methods (`ps.start_service(...)`) mirror these nam
 | Processes       | `stop_process`                                                                                                                                                            | psutil                   | psutil                   |
 
 The file and process verbs run on macOS too and need only the rights the path or process itself
-demands: `new_item PATH [--type file|directory]` (default `file`), `copy_item SOURCE DESTINATION
-[-r]` (`-r` copies a directory tree), `move_item SOURCE DESTINATION` (move or rename),
-`remove_item PATH [-r]` (`-r` removes a directory's contents too), `stop_process PID [-f]` (`-f`
-kills instead of a graceful terminate) and `write_text PATH [--encoding E] [--input-encoding E]
-[--bom] [--crlf]`. `write_text` reads stdin and writes it to `PATH` as UTF-8 without a BOM and with
-LF line ends unless `--encoding`, `--bom` or `--crlf` say otherwise; `--input-encoding` names the
-encoding of a piped stdin (default UTF-8, e.g. `cp1252` for a legacy program's output).
+demands: `new_item PATH [--type file|directory]` (default `file`; an existing file keeps its content
+and the command succeeds, where `New-Item` fails without `-Force`), `copy_item SOURCE DESTINATION
+[-r]` (`-r` / `--recurse` copies a directory tree), `move_item SOURCE DESTINATION` (move or rename),
+`remove_item PATH [-r]` (`-r` / `--recurse` removes a directory's contents too), `stop_process PID
+[-f]` (`-f` kills instead of a graceful terminate) and `write_text PATH [--encoding E]
+[--input-encoding E] [--bom] [--crlf]`. `write_text` reads stdin and writes it to `PATH` as UTF-8
+without a BOM and with LF line ends unless `--encoding`, `--bom` or `--crlf` say otherwise;
+`--input-encoding` names the encoding of a piped stdin (default UTF-8, e.g. `cp1252` for a legacy
+program's output).
 
-`stop_service NAME` waits until the service is Stopped (up to 30 s). `--no-wait` issues the stop and
-returns at once with the state right after it, typically `StopPending`, for a service that takes
-long to stop (Windows Update's `wuauserv`). A wait that hits its deadline exits 110 (ETIMEDOUT) with
-an `OperationTimeoutError` line on stderr - the stop was issued and the service is still on its
-way - while a refused stop exits 1 with a `NativeCallError` line. `start_service` and
-`restart_service` time out the same way. On Windows a service still in the opposite transition is
-waited out first, within the same timeout: `start_service` on a service in `StopPending`, and
-`stop_service` (with or without `--no-wait`) on one in `StartPending`, since the service control
-manager cannot take the control until it settles. If it does not settle in time the command exits 110
-without having sent the control.
+`stop_service NAME` waits until the service is Stopped (up to 30 s; `--wait`, the default).
+`--no-wait` issues the stop and returns at once with the state right after it, typically
+`StopPending`, for a service that takes long to stop (Windows Update's `wuauserv`). A wait that hits
+its deadline exits 110 (ETIMEDOUT) with an `OperationTimeoutError` line on stderr - the stop was
+issued and the service is still on its way. A stop refused for lack of rights exits 13 (5 on
+Windows) with a `NativeAccessDeniedError` line, one refused for any other reason exits 1 with a
+`NativeCallError` line. `start_service` and `restart_service` do the same. On Windows a service
+still in the opposite transition is waited out first, within the same timeout: `start_service` on a
+service in `StopPending`, and `stop_service` (with or without `--no-wait`) on one in `StartPending`,
+since the service control manager cannot take the control until it settles. If it does not settle in
+time the command exits 110 without having sent the control.
 
 On Linux, `add_acl_ace` takes a `user:NAME` / `group:NAME` trustee and the low 3 bits of `RIGHTS` as
 `rwx` (POSIX ACLs are allow-only, so `--deny` is rejected); `save_credential` needs an unlocked
-desktop keyring; the local-account verbs drive shadow-utils (`useradd` / `usermod` / `groupadd` /
+desktop keyring (`load_credential TARGET` prints the record with its secret masked, with `--json` and
+`--jsonl` too); the local-account verbs drive shadow-utils (`useradd` / `usermod` / `groupadd` /
 `gpasswd` / ...) through a shell-free argv, the one documented subprocess exception (no stable native
 account API), and a POSIX group has no description so `new_local_group`'s is ignored.
 
@@ -274,7 +305,15 @@ attribute macOS does not offer.
 `remove_item_property`, `new_registry_key`, `remove_registry_key`), `clear_event_log`,
 `new_shortcut`, and the destructive `restart_computer [--delay N] --yes` and
 `stop_computer [--delay N] --yes`, which restart or shut the machine down after `N` seconds
-(default 0) and refuse to act without `--yes` (exit 1). See [COMMANDS.md](../COMMANDS.md) for the full cmdlet-by-cmdlet table.
+(default 0) and refuse to act without `--yes` (exit 1). Both close every running application without
+warning, so unsaved work is lost; only the library can leave that out (`force=False`). See
+[COMMANDS.md](../COMMANDS.md) for the full cmdlet-by-cmdlet table.
+
+`set_item_property KEY NAME DATA [--type TYPE]` reads the text `DATA` by its type: `REG_DWORD` and
+`REG_QWORD` take a decimal number (`0x10` exits 87, as any refused value does on Windows),
+`REG_MULTI_SZ` splits it at each `;`, and `REG_SZ` (the default) and `REG_EXPAND_SZ` store it as it
+is. The command has no way to give bytes, so it cannot write a type that holds them (`REG_BINARY`,
+for example), although `--type` lists those too.
 
 `pwshpy new_shortcut PATH --target TARGET [--working-directory D] [--icon I] [--icon-index N]
 [--description T] [--run-as-administrator] [-f] [-- ARGS...]` writes a shortcut (`.lnk`). The target's arguments go after
@@ -345,7 +384,7 @@ exits.
 
 ```bash
 # Windows: SYSTEM, elevated, nightly at 03:00 +01:00 and five minutes after each boot
-pwshpy register_scheduled_task '\Maintenance\NightlyBackup' --program 'C:\Tools\backup.exe' \
+pwshpy register_scheduled_task '\NightlyBackup' --program 'C:\Tools\backup.exe' \
     --arguments /full --run-as local_system --run-level highest \
     --daily 2026-11-01T03:00:00+01:00 --at-boot --boot-delay 300
 
@@ -355,26 +394,28 @@ pwshpy register_scheduled_task nightly-backup --program /usr/local/bin/backup \
 
 # Windows: a SYSTEM job started on demand that may run on battery for up to 72 hours,
 # ignores a second start while it runs, and may be killed if it ignores a stop
-pwshpy register_scheduled_task '\Maintenance\Repair' --program 'C:\Tools\repair.exe' \
+pwshpy register_scheduled_task '\Repair' --program 'C:\Tools\repair.exe' \
     --run-as local_system --run-level highest \
     --allow-start-if-on-batteries --dont-stop-if-going-on-batteries \
     --execution-time-limit 72:00:00 --multiple-instances ignorenew \
     --allow-hard-terminate --allow-demand-start
 ```
 
-Exit codes: a malformed option exits 2 with a usage error before anything is registered - an
-account name for `--run-as`, an unparseable or offset-less time, a negative `--boot-delay`, a
-modifier without its trigger (`--every-days` without `--daily`, `--boot-delay` without `--at-boot`,
+Exit codes: a malformed option exits 2 with a usage error before anything is registered - an account
+name for `--run-as`, an unparseable or offset-less time, a negative `--boot-delay`, a modifier
+without its trigger (`--every-days` without `--daily`, `--boot-delay` without `--at-boot`,
 `--logon-user` without `--at-logon`), or an `--execution-time-limit` that is neither form or exceeds
-2147483647 seconds. A refusal from the OS backend exits 1 with one
-`ErrorName: message` line on stderr and no traceback. For example, on Linux a SID for `--run-as`,
-any `--logon-type`, `--run-level highest` with a non-root uid, a logon trigger, `--every-days` above
-1, boot and calendar triggers in one task, `--stop-if-going-on-batteries`, a `--multiple-instances`
-other than `ignorenew`, or `ignorenew` together with `--daily` (each a `PlatformUnsupportedError`,
-raised before any unit is written); on Windows a uid, a group SID such as
-`--run-as administrators`, or a logon type that does not fit `--run-as`. The full per-OS mapping and the fields the task reads back are in
-[Library & Pipeline](library-usage.md#scheduled-tasks-principal-run-level-and-triggers), and the
-settings in [Task settings](library-usage.md#task-settings).
+2147483647 seconds. A registration refused for lack of rights exits 13 (5 on Windows) with a
+`NativeAccessDeniedError` line. Any other refusal from the OS backend exits 1 with one `ErrorName:
+message` line on stderr and no traceback. For example, on Linux a SID for `--run-as` other than
+`S-1-5-18` / `local_system` (SYSTEM, which means root there), any `--logon-type`, `--run-level
+highest` with a non-root uid, a logon trigger, `--every-days` above 1, boot and calendar triggers in
+one task, `--stop-if-going-on-batteries`, a `--multiple-instances` other than `ignorenew`, or
+`ignorenew` together with `--daily` (each a `PlatformUnsupportedError`, raised before any unit is
+written); on Windows a uid, a group SID such as `--run-as administrators`, or a logon type that does
+not fit `--run-as`. The full per-OS mapping and the fields the task reads back are in [Library &
+Pipeline](library-usage.md#scheduled-tasks-principal-run-level-and-triggers), and the settings in
+[Task settings](library-usage.md#task-settings).
 
 ## Power-tool commands
 
@@ -386,25 +427,29 @@ pwshpy download_file https://host/big.iso big.iso            # streamed download
 pwshpy get_content huge.log | head                           # streamed file read
 pwshpy save_credential prod-db svc                           # hidden prompt for the secret
 pwshpy run "Get-Date"                                         # .NET (needs [full])
-pwshpy cmdlet Get-Service -p Name=sshd                       # one cmdlet, safely-bound params
+pwshpy cmdlet Get-Service -p Name=sshd                       # one cmdlet, string params bound safely
 pwshpy get_ad_user -p Filter=*                               # .NET module shortcut (Get-ADUser); JSON only
 pwshpy pack tool.py -o dist/tool.ps1                         # ship a script as one self-extracting .ps1
 pwshpy pack tool.py -o dist/tool.sh                          # ...or a POSIX .sh (any /bin/sh, not only bash)
 pwshpy unpack dist/tool.ps1 -o src/                          # get the sources back out (reads .ps1 or .sh)
 ```
 
-Their options: `exec [--cwd DIR] [--timeout S] [--wait-tree] [--max-output-bytes N] [--json] -- PROGRAM ARGS...`
-runs in `DIR` and exits with the program's code; `--max-output-bytes N` keeps only the first `N`
-bytes of each of stdout and stderr (the rest is read and discarded); `--json` prints the
-`ProcessResult` record (argv, exit code, captured stdout and stderr, duration, `truncated`) instead
-of the program's output - without `--json` a cut is not reported; `get_content PATH [--encoding E]` reads the file in encoding `E` (default UTF-8);
-`invoke_web_request URL [-X METHOD] [-H 'Name: value' ...] [--body TEXT] [--timeout S] [--max-bytes N] [--json]`
-prints the response body, or with `--json` the whole `WebResponse` record;
-`invoke_rest_method URL [-X METHOD] [-H 'Name: value' ...] [--body-json JSON] [--timeout S] [--max-bytes N]`
-sends `--body-json` as `application/json` and prints the parsed JSON answer (`-X` defaults to
-`GET`, `-H` repeats); `--max-bytes N` fails with `ResponseTooLargeError` (exit 1) instead of keeping
-a body longer than `N` bytes, and at most `N + 1` bytes are read; `wait_process PID [--timeout S]` waits for the process to exit and prints
-`PID <pid> exited with <code>`.
+Their options: `exec [--cwd DIR] [--timeout S] [--wait-tree] [--max-output-bytes N] [--json] --
+PROGRAM ARGS...` runs in `DIR` and exits with the program's code (on Linux and macOS a program
+killed by signal `S` gives `256 - S`, so 247 for `kill -9`, not a shell's 137); `--max-output-bytes
+N` keeps only the first `N` bytes of each of stdout and stderr (the rest is read and discarded);
+`--json` prints an array holding the one `ProcessResult` record (argv, exit code, captured stdout
+and stderr, duration, `truncated`; `jq '.[0].exit_code'` reads the code) instead of the program's
+output - without `--json` a cut is not reported; `get_content PATH [--encoding E]` reads the file in
+encoding `E` (default UTF-8); `invoke_web_request URL [-X METHOD] [-H 'Name: value' ...] [--body
+TEXT] [--timeout S] [--max-bytes N] [--json]` prints the response body, or with `--json` an array
+holding the one `WebResponse` record; `invoke_rest_method URL [-X METHOD] [-H 'Name: value' ...]
+[--body-json JSON] [--timeout S] [--max-bytes N]` sends `--body-json` as `application/json` and
+prints the parsed JSON answer (`-X` / `--method` defaults to `GET`, `-H` / `--header` repeats);
+`--max-bytes N` fails with `ResponseTooLargeError` (exit 1) instead of keeping a body longer than
+`N` bytes, and at most `N + 1` bytes are read; `wait_process PID [--timeout S]` waits for the
+process to exit and prints `PID <pid> exited with <code>`. The code reads `None` when it cannot be
+known: the PID was already gone, or, on Linux and macOS, pwshpy did not start the process.
 
 Exit code 110 (ETIMEDOUT) means an `OperationTimeoutError` on every OS: `exec --timeout N` exits
 110, not 1, when the child outlives `N` seconds, as a service wait that hits its deadline does, and
@@ -436,9 +481,11 @@ is not HTTP, or a body cut short, fails with `NativeCallError` too.
 
 `pack` embeds the entry plus every local module it imports into a self-extracting runner that
 unpacks itself, installs `uv` if the target machine has none, runs the script and returns its exit
-code. Options: `-o/--out`, `--format auto|ps1|sh` (default `auto`: pick from the `-o` suffix - `.sh`
-gives a POSIX-shell runner, anything else a `.ps1`), `--include PATH` (repeatable, for files no
-import reveals), `--with PKG` (repeatable extra dependency), `--root DIR`, `--force`, `--elevate`
+code. Options: `-o/--out` (default: beside the entry, `tool.py` gives `tool.ps1`, or `tool.sh` with
+`--format sh`), `--format auto|ps1|sh` (default `auto`: pick from the `-o` suffix - `.sh`
+gives a POSIX-shell runner, anything else a `.ps1`), `-i/--include PATH` (repeatable, for files no
+import reveals), `-w/--with PKG` (repeatable extra dependency), `--root DIR`, `-f/--force`,
+`--json` / `--jsonl` (print the manifest record, here and with `unpack`), `--elevate`
 (the runner relaunches itself elevated - UAC on Windows, `sudo` on POSIX - when started without
 admin rights, as its `-PwshPyElevate` / `--pwshpy-elevate` switch does; the manifest's `elevate`
 field reports it, and `unpack` reads it back), `--min-uv X.Y.Z|auto|none` (the oldest uv the runner
@@ -480,10 +527,12 @@ first check with the program their relaunch runs (`/bin/sh` for a `.sh`, the run
 `.ps1`).
 
 The `.NET` commands need the `[full]` extra (else a clear `FeatureUnavailableError`). `run` executes
-an arbitrary script; `cmdlet NAME -p KEY=VALUE` runs one cmdlet with safely-bound params; and the
-module shortcuts `get_ad_user` / `get_ad_group` / `get_ad_computer` / `get_mailbox` / `get_az_vm` /
-`get_az_resource_group` are fixed-cmdlet `cmdlet`s (same `-p` params, `--streams` for all six streams)
-for the AD / Exchange / Azure long tail. Anything else is `pwshpy cmdlet Verb-Noun -p KEY=VALUE`.
+an arbitrary script; `cmdlet NAME -p KEY=VALUE` (`--param`) runs one cmdlet and binds each value as
+a string, never as script text, so a switch or any other parameter that takes no string needs `run`
+instead (`run "Get-ChildItem C:\logs -Recurse"`); and the module shortcuts `get_ad_user` /
+`get_ad_group` / `get_ad_computer` / `get_mailbox` / `get_az_vm` / `get_az_resource_group` are
+fixed-cmdlet `cmdlet`s (same `-p` params, `--streams` for all six streams) for the AD / Exchange /
+Azure long tail. Anything else is `pwshpy cmdlet Verb-Noun -p KEY=VALUE`.
 
 ## Exit codes
 
@@ -494,17 +543,36 @@ also writes one `ErrorName: message` line (or a `pwshpy: ...` line from a runner
 | Code | Meaning | Raised by |
 |---|---|---|
 | 0 | success | every command |
-| 1 | any other failure: a `PwshPyError` (`NativeCallError`, `ResponseTooLargeError`, `PlatformUnsupportedError`, `ConfigurationError`, ...), including a missing `sudo` behind `pwshpy --elevate` | every command |
-| 2 | a usage error: an unknown option, a value out of range (`--index 0`, `--max-bytes 0`, `--max-output-bytes 0`), an offset-less `--at` time | every command (click) |
+| 1 | any other failure: a `PwshPyError` (`NativeCallError`, `ResponseTooLargeError`, `PlatformUnsupportedError`, `ConfigurationError`, ...), including a missing `sudo` behind `pwshpy --elevate`; also Ctrl-C (`Abort:` on stderr), not a shell's 130 | every command |
+| 2 | a usage error: an unknown option, a value out of range (`--index 0`, `--max-bytes 0`, `--max-output-bytes 0`), an offset-less `--at` time, `--json` together with `--jsonl` | every command (click) |
 | 13 | a refused native call (`NativeAccessDeniedError`, also a `PermissionError`; 5 on Windows), whatever the failed call reported (`EACCES`, `EPERM`, a pywin32 or COM `E_ACCESSDENIED`, a psutil `AccessDenied`, a systemd D-Bus `AccessDenied` or `InteractiveAuthorizationRequired`, a Secret Service D-Bus `AccessDenied` or `InteractiveAuthorizationRequired`), e.g. `get_acl` on a file in a directory the caller cannot enter, or `stop_service` as a non-root user | native commands; a shadow-utils refusal exits 1 |
-| 22 | a value the command accepted but the call refused (`ValueError`; 87 on Windows), e.g. `get_windows_update --timeout nan` | every command |
+| 22 | a value the command accepted but the call refused (`ValueError`; 87 on Windows), e.g. `get_windows_update --timeout nan`; `config --section` with an unknown section exits 22 on every OS | every command |
 | 64 | a relative or empty `-PwshPyUv` / `--pwshpy-uv` path | packed runners |
 | 70 | the runner failed before it ran the script: the elevated `.ps1` child (relayed with a `pwshpy: the elevated child failed before running the script` line), an elevated run that cannot return to the caller's working directory (`pwshpy pack: cannot return to the working directory`), a root `.sh` run that cannot read the account's home from the passwd database, or a `.ps1` `-PwshPyElevate` on Linux or macOS whose passwd database names no home for root or that finds no `/bin/sh` (`pwshpy: cannot elevate: ...`, before sudo is asked anything) | packed runners |
 | 70 | `--elevate` on Windows from a directory on a `net use` drive, or relaunching a script on one without `EnableLinkedConnections` (`ElevationDirectoryError`), with a `pwshpy: cannot elevate:` line naming the UNC path, before any prompt | `pwshpy` |
 | 77 | an elevation was refused or declined (`ElevationDeclinedError`), with a `pwshpy: elevation declined` line on stderr; on POSIX also a sudo that caches no credential (`timestamp_timeout=0`) | `pwshpy --elevate`, `-PwshPyElevate`, `--pwshpy-elevate` |
 | 78 | a configuration problem (`EX_CONFIG`), with an `Error:` line naming it: the layered configuration cannot be loaded, a `LOG_*` variable lib_log_rich refuses, or `config-deploy` refuses the permission settings (a `[lib_layered_config.default_permissions]` value or `--set` it cannot use) and deploys nothing | `config`, `config-deploy`, `logdemo` |
 | 110 | a timeout (`OperationTimeoutError`, ETIMEDOUT): `exec --timeout`, a service start, stop or restart that did not settle, `get_windows_update --timeout`, `wait_process --timeout`, `resolve_dns_name --timeout`, a web request or download whose connect or read stalls past `--timeout`, a Linux local-account command whose shadow-utils commands together outlast 30 s | `exec`, `start_service`, `stop_service`, `restart_service`, `get_windows_update`, `wait_process`, `resolve_dns_name`, `invoke_web_request`, `invoke_rest_method`, `download_file`, `new_local_user`, `remove_local_user`, `enable_local_user`, `disable_local_user`, `new_local_group`, `remove_local_group`, `add_local_group_member`, `remove_local_group_member` (Linux) |
-| 127 | a missing or untrusted tool or directory: no `uv` and `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv`, no `uv` of the packed minimum version (after `uv self update` and uv's installer, or with `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv`), no `uv` an elevated run can trust, a refused `-PwshPyUv` pin, a managed Python an elevated run cannot trust (`refusing the Python uv found at`), a pack cache an elevated run cannot trust (`refusing the cache directory`), a temporary directory (`refusing the temporary directory`) or an install folder for uv (`refusing to install uv in`) another account could change, a git older than 2.32 (or of no readable version) for an elevated `.ps1` or root `.sh` run of a script with a git source (`refusing git`), or no `sudo` for `-PwshPyElevate` / `--pwshpy-elevate` on POSIX | packed runners |
+| 127 | a missing or untrusted tool or directory (the list is below this table) | packed runners |
+
+A runner exits 127 when:
+
+- there is no `uv` and `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv` forbids installing one, or none
+  is found after the installation;
+- no `uv` of the packed minimum version is found (after `uv self update` and uv's installer, or with
+  `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv`);
+- there is no `uv` at the `-PwshPyUv` / `--pwshpy-uv` path, or an elevated run does not trust it;
+- on Linux and macOS, there is neither `curl` nor `wget`, or uv's installer cannot be downloaded or
+  fails;
+- an elevated run finds something another account could change: every `uv`, uv's managed-Python
+  directory or the Python found there (`refusing uv's managed-Python directory`, `refusing the
+  Python uv found at`), the pack cache or uv's cache (`refusing the cache directory`, `refusing uv's
+  cache directory`), the temporary directory (`refusing the temporary directory`), the `git` a git
+  source needs (`refusing git at`), or on Windows the folder it would install uv into (`refusing to
+  install uv in`) or its empty git configuration file (`refusing the git configuration file`);
+- an elevated run of a script with a git source finds a git older than 2.32, or of no readable version
+  (`refusing git`);
+- there is no `sudo` for `-PwshPyElevate` / `--pwshpy-elevate` on Linux or macOS.
 
 `config-deploy` exits 13 on every OS, Windows included, when it may not write a configuration file;
 its error line is followed by a hint that `--target app` and `--target host` may need elevation.

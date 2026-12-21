@@ -37,11 +37,11 @@ Before opening a PR, confirm the following:
 - [ ] `make test` passes locally.
 - [ ] Relevant documentation (`README.md`, `COMMANDS.md`, `docs/*.md`, `CHANGELOG.md`, `skills/using-pwsh/SKILL.md`) is updated.
 - [ ] No generated artefacts or virtual environments are committed.
-- [ ] Version bumps, when required, go through `make bump-patch`, `make bump-minor` or `make bump-major`, which update `pyproject.toml`, `CHANGELOG.md` and `src/pwshpy/__init__conf__.py` together.
+- [ ] Version bumps, when required, go through `make bump-patch`, `make bump-minor` or `make bump-major`, which update `pyproject.toml`, `CHANGELOG.md`, `src/pwshpy/__init__conf__.py`, `.claude-plugin/plugin.json` and `uv.lock` together.
 
 ## 6. Security & Configuration
 
-- Never commit secrets. Tokens (Codecov, PyPI) belong in `.env` (ignored by git) or CI secrets.
-- Sanitise any payloads you emit via logging once richer logging features ship.
+- Never commit secrets. Tokens such as Codecov's belong in `.env` (ignored by git) or CI secrets. PyPI needs none: releases go through a Trusted Publisher.
+- Log through the project's logging, whose scrubber masks the fields named in `[lib_log_rich.scrub_patterns]`; when you log a new kind of secret, add its field name there.
 
 Happy hacking!

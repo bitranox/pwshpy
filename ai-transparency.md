@@ -56,14 +56,14 @@ the human directed and approved every action and owns the result.
 
 ## What's been checked, and what hasn't
 
-The full gate is green on CI across ubuntu / macOS / windows and CPython 3.10 through 3.15: `ruff`,
-`ruff format`, `pyright --strict` (zero errors), `import-linter` (the domain-is-pure, layer-order and
-library-never-imports-the-CLI contracts), `bandit`, `pip-audit`, and the `pytest` suite (well over 900 tests, with an 80% coverage
+CI runs the gate every night on Ubuntu and Windows with CPython 3.10 through 3.15, and on macOS with
+the newest of them: `ruff`, `ruff format`, `pyright --strict` (zero errors), `import-linter` (the domain-is-pure, layer-order and
+library-never-imports-the-CLI contracts), `bandit`, `pip-audit`, and the `pytest` suite (over 5,000 tests, with an 80% coverage
 floor). Most native read commands are pinned by an oracle test that runs the equivalent real cmdlet
 (`Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Get-ScheduledTask`, `Get-LocalUser`, `Get-Acl`,
 ...) and compares pwshpy's typed records against it on locale-invariant fields. `invoke_cim_method`,
-`get_hotfix`, `get_net_adapter`, `get_net_ip_address` and `get_net_udp_endpoint` have no oracle
-test yet.
+`get_hotfix`, `get_computer_info`, `get_net_adapter`, `get_net_ip_address` and
+`get_net_udp_endpoint` have no oracle test yet.
 
 The cross-OS work was verified live on a real Linux box, not asserted: the systemd service and timer
 controllers on root scratch units, the credential round-trip against gnome-keyring, the POSIX ACL read

@@ -8,41 +8,43 @@ and syncs from `pyproject.toml` and `uv.lock`.
 
 The table is the output of `make help`:
 
-| Target                     | Description                                                            |
-|----------------------------|------------------------------------------------------------------------|
-| `build`                    | Build wheel and sdist artifacts [alias: bld]                           |
-| `bump`                     | Bump patch version (default for bump)                                  |
-| `bump-major`               | Bump major version (X+1).0.0                                           |
-| `bump-minor`               | Bump minor version X.(Y+1).0                                           |
-| `bump-patch`               | Bump patch version X.Y.(Z+1)                                           |
-| `clean`                    | Remove build artifacts and caches [aliases: cln, cl]                   |
-| `clean-all`                | Remove build artifacts, caches AND every virtual environment (.venv*)  |
-| `codecov`                  | Upload coverage report to Codecov [aliases: coverage, cov]             |
-| `commit`                   | Create a git commit with timestamped message [alias: c]                |
-| `config`                   | Show current merged configuration                                      |
-| `config-deploy`            | Deploy configuration to system/user directories                        |
-| `config-generate-examples` | Generate example configuration files                                   |
-| `custom`                   | Run a custom command (make custom <name> [args...])                    |
-| `dependencies`             | Check and list project dependencies [aliases: deps, d]                 |
-| `dependencies-update`      | Update dependencies to latest versions                                 |
-| `dev`                      | Install package with dev extras (editable)                             |
-| `ensure`                   | Install missing external tools for this OS                             |
-| `help`                     | Show this help                                                         |
-| `info`                     | Print resolved package metadata                                        |
-| `install`                  | Editable install (no dev extras)                                       |
-| `logdemo`                  | Run logging demonstration                                              |
-| `push`                     | Run tests, commit, and push to remote [aliases: psh, p]                |
-| `release`                  | Create a versioned release (tag + GitHub release) [aliases: rel, r]    |
-| `run`                      | Run the project CLI                                                    |
-| `send-email`               | Send an email via configured SMTP                                      |
-| `send-notification`        | Send a plain-text notification email                                   |
-| `ship`                     | Push, wait for CI, release, wait for release CI (CI-gated) [alias: sh] |
-| `test`                     | Run test suite [alias: t]                                              |
-| `test-all`                 | Run pytest + pyright on every declared Python version (matrix)         |
-| `test-human`               | Run test suite with human-readable output [alias: th]                  |
-| `testintegration`          | Run integration tests only [aliases: testi, ti]                        |
-| `testintegration-human`    | Run integration tests with human-readable output [alias: tih]          |
-| `version-current`          | Print current version                                                  |
+| Target                     | Description                                                                                           |
+|----------------------------|-------------------------------------------------------------------------------------------------------|
+| `build`                    | Build wheel and sdist artifacts [alias: bld]                                                          |
+| `build-exe`                | Compile onefile executables with Nuitka (TARGET=linux-x86_64-debian: only those targets)              |
+| `bump`                     | Bump patch version (default for bump)                                                                 |
+| `bump-major`               | Bump major version (X+1).0.0                                                                          |
+| `bump-minor`               | Bump minor version X.(Y+1).0                                                                          |
+| `bump-patch`               | Bump patch version X.Y.(Z+1)                                                                          |
+| `clean`                    | Remove build artifacts and caches [aliases: cln, cl]                                                  |
+| `clean-all`                | Remove build artifacts, caches AND every virtual environment (.venv*)                                 |
+| `codecov`                  | Upload coverage report to Codecov [aliases: coverage, cov]                                            |
+| `commit`                   | Create a git commit with timestamped message [alias: c]                                               |
+| `config`                   | Show current merged configuration                                                                     |
+| `config-deploy`            | Deploy configuration to system/user directories                                                       |
+| `config-generate-examples` | Generate example configuration files                                                                  |
+| `custom`                   | Run a custom command (make custom <name> [args...])                                                   |
+| `dependencies`             | Check and list project dependencies [aliases: deps, d]                                                |
+| `dependencies-update`      | Update dependencies to latest versions                                                                |
+| `dev`                      | Install package with dev extras (editable)                                                            |
+| `ensure`                   | Install missing external tools for this OS                                                            |
+| `help`                     | Show this help                                                                                        |
+| `info`                     | Print resolved package metadata                                                                       |
+| `install`                  | Editable install (no dev extras)                                                                      |
+| `logdemo`                  | Run logging demonstration                                                                             |
+| `push`                     | Run tests, commit, and push to remote [aliases: psh, p]                                               |
+| `release`                  | Create a versioned release (tag + GitHub release) [aliases: rel, r]                                   |
+| `run`                      | Run the project CLI                                                                                   |
+| `send-email`               | Send an email via configured SMTP                                                                     |
+| `send-notification`        | Send a plain-text notification email                                                                  |
+| `ship`                     | Push, release, wait for the tag-triggered release workflow (ARGS=--ci: dispatch CI first) [alias: sh] |
+| `test`                     | Run test suite [alias: t]                                                                             |
+| `test-all`                 | Run pytest + pyright on every declared Python version (matrix)                                        |
+| `test-human`               | Run test suite with human-readable output [alias: th]                                                 |
+| `testintegration`          | Run integration tests only [aliases: testi, ti]                                                       |
+| `testintegration-human`    | Run integration tests with human-readable output [alias: tih]                                         |
+| `test-windows`             | Run the pytest suite on the [windows] host, reading the share (FRESH=1: rebuild its venv)             |
+| `version-current`          | Print current version                                                                                 |
 
 ### Target Parameters
 
@@ -65,19 +67,25 @@ The table is the output of `make help`:
 - `test`: the local gate. It refreshes outdated dependency floors in `pyproject.toml` and the
   `uv.lock`, applies `ruff format` and `ruff check --fix`, then runs bandit, import-linter,
   pip-audit, pyright, pytest with coverage (doctests included), the ruff format and lint checks,
-  PSScriptAnalyzer on `.ps1` files and shellcheck on shell scripts. It skips the markers listed in
+  PSScriptAnalyzer on `.ps1` files, shellcheck on shell scripts and envcheck (it refuses a child
+  process started with an environment that drops the caller's variables). Last it runs the pytest
+  suite on the Windows host set in bmk's own configuration, because `[tool.ci].os` lists a Windows
+  runner; without such a host the gate refuses, and `BMK_SKIP_WINDOWS=1` skips that stage. It skips the markers listed in
   `[tool.scripts.test].exclude-markers` (here `mutating`) and tries a Codecov upload of the coverage
   report, which is skipped when no token or uploader is available. Output is JSON by default;
   `make test-human` prints it for reading.
-- `push`: checks the dependencies against PyPI, builds the wheel and sdist and runs `test` in
+- `push`: raises outdated dependency floors as `test` does, builds the wheel and sdist and runs `test` in
   parallel, cleans, stages every change (`git add -A`), commits (an empty commit when nothing is
   staged) and pushes with `git push -u`.
 - `bump` (the same as `bump-patch`), `bump-minor`, `bump-major`: raise the version in
   `pyproject.toml`, rename the `[Unreleased]` section of `CHANGELOG.md` to the new version and date,
-  and write the new version into `src/pwshpy/__init__conf__.py`.
+  write the new version into `src/pwshpy/__init__conf__.py` and `.claude-plugin/plugin.json`, and
+  re-lock `uv.lock`.
 - `release`: tags the version in `pyproject.toml` (`vX.Y.Z`), pushes the tag and creates a GitHub
-  release when `gh` is available. The tag push starts the release workflow.
-- `ship`: `push`, wait for CI, `release`, wait for the release workflow.
+  release when `gh` is available. It refuses a commit whose content has no recorded `make test-all`
+  pass. The tag push starts the release workflow.
+- `ship`: `push`, `test-all` when no pass is recorded, `release`, then wait for the release workflow.
+  It does not wait for CI; `ARGS=--ci` starts a CI run and waits for it before the release.
 - `codecov`: runs the tests with coverage and uploads the report to Codecov.
 - `test-all`: pytest and pyright on every Python version the classifiers declare.
 - `ensure`: installs missing external tools (such as shellcheck) for this OS.
@@ -158,7 +166,7 @@ directory changed during the run:
 | Command                      | What it runs                                                                                    |
 |------------------------------|-------------------------------------------------------------------------------------------------|
 | `make test`                  | Everything EXCEPT `mutating` (unit + safe `local_only`, which skip when the resource is absent) |
-| `make testintegration`       | Only `@pytest.mark.integration` (long-running / external; aliases `testi`, `ti`)                |
+| `make testintegration`       | Only `@pytest.mark.integration`; no test here carries it, so nothing is collected               |
 | `pytest -m "not local_only"` | The CI gate - unit tests only                                                                   |
 | `pytest -m mutating`         | The host-mutating suite - a disposable throwaway host ONLY, never your dev box                  |
 | `pytest tests/`              | ALL tests, no filter - never on your dev box (it runs `mutating`)                               |
@@ -190,7 +198,8 @@ make push MSG="fix(cli): subject"  # gate, commit everything, push
 - Single source of truth for package metadata is `pyproject.toml` (`[project]`).
 - The library reads its own metadata from static constants (see `src/pwshpy/__init__conf__.py`).
 - Change the version only with `make bump-patch`, `make bump-minor` or `make bump-major`, which
-  update `pyproject.toml`, `CHANGELOG.md` and `__init__conf__.py` together.
+  update `pyproject.toml`, `CHANGELOG.md`, `__init__conf__.py`, `.claude-plugin/plugin.json` and
+  `uv.lock` together.
 - The console script is `pwshpy`, declared in `[project.scripts]`.
 
 ### Dependency Auditing
@@ -201,20 +210,20 @@ make push MSG="fix(cli): subject"  # gate, commit everything, push
 
 GitHub Actions workflows are included:
 
-- `.github/workflows/default_cicd_public.yml` (CI) - on push, pull request and a nightly schedule:
+- `.github/workflows/default_cicd_public.yml` (CI) - every night and when started by hand, not on a push:
   ruff, pyright, pytest with coverage and a Codecov upload, import-linter, bandit and pip-audit
   across the Python versions and OSes `pyproject.toml` declares, then a wheel/sdist build, a clean
   install of the wheel, pipx and uv tool installs, and the notebook run.
 - `.github/workflows/default_release_public.yml` (Release) - on a pushed `v*` tag (or a manual
-  run), builds the wheel and sdist and publishes them to PyPI, through OIDC Trusted Publishing or
-  a `PYPI_API_TOKEN` secret when one is set.
-- `.github/workflows/codeql.yml` (CodeQL) - code scanning on push, pull request and weekly.
+  run), builds the wheel and sdist and publishes them to PyPI through OIDC Trusted Publishing only;
+  it fails when a `PYPI_API_TOKEN` secret exists.
+- `.github/workflows/codeql.yml` (CodeQL) - code scanning every week and when started by hand.
 
 To publish a release:
 1. Add the changes under `[Unreleased]` in `CHANGELOG.md` and bump the version (`make bump-patch`,
    `make bump-minor` or `make bump-major`).
-2. Run `make ship`: it pushes, waits for CI, tags `vX.Y.Z` and creates the GitHub release, then
-   waits for the release workflow, which uploads the wheel and sdist to PyPI.
+2. Run `make ship`: it pushes, tags `vX.Y.Z` and creates the GitHub release, then waits for the
+   release workflow, which uploads the wheel and sdist to PyPI.
 
 ### Local Codecov uploads
 

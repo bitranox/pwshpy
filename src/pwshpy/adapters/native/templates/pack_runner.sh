@@ -1335,7 +1335,7 @@ pwshpy_write_manifest() {
         printf 'elevate    : %s\n' "no (only with --pwshpy-elevate)"
     fi
     if [ -n "$PWSHPY_MIN_UV" ]; then
-        printf 'min uv     : %s\n' "$PWSHPY_MIN_UV (the uv found is self-updated at every start; one still older is replaced)"
+        printf 'min uv     : %s\n' "$PWSHPY_MIN_UV (the uv found is kept current at every start; one still older is replaced)"
     else
         printf 'min uv     : %s\n' "none (any uv found runs)"
     fi

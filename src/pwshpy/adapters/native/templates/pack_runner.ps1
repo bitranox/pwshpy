@@ -2995,7 +2995,7 @@ function Write-PwshPyManifest {
         Write-Host 'elevate    : no (only with -PwshPyElevate)'
     }
     if ($PwshPyMinUv) {
-        Write-Host "min uv     : $PwshPyMinUv (the uv found is self-updated at every start; one still older is replaced)"
+        Write-Host "min uv     : $PwshPyMinUv (the uv found is kept current at every start; one still older is replaced)"
     } else {
         Write-Host 'min uv     : none (any uv found runs)'
     }

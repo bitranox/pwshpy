@@ -3670,7 +3670,7 @@ def test_info_names_the_packed_minimum_uv(tmp_path: Path, min_uv: str) -> None:
     result = _run(["sh"], runner, "--pwshpy-info", env=_env(tmp_path))
     assert result.returncode == 0, result.stdout + result.stderr
     expected = {
-        "0.13.15": "min uv     : 0.13.15 (the uv found is self-updated at every start; one still older is replaced)",
+        "0.13.15": "min uv     : 0.13.15 (the uv found is kept current at every start; one still older is replaced)",
         "none": "min uv     : none (any uv found runs)",
     }[min_uv]
     assert expected in result.stdout.splitlines(), result.stdout

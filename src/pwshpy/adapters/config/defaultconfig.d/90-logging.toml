@@ -305,8 +305,9 @@ ring_buffer_size = 25000
 # Purpose: JSON Lines file the ring buffer is loaded from at start and appended to when it is flushed
 # Type: string (file path); an existing directory is refused
 # Default: unset (memory only)
-# Environment Variable: PWSHPY___LIB_LOG_RICH__RING_BUFFER_CHECKPOINT=/var/tmp/pwshpy-log.jsonl
-# .env: LIB_LOG_RICH__RING_BUFFER_CHECKPOINT=/var/tmp/pwshpy-log.jsonl
+# Security: the file holds log content; keep it in a folder only the running account can write to, never /tmp or /var/tmp
+# Environment Variable: PWSHPY___LIB_LOG_RICH__RING_BUFFER_CHECKPOINT=/home/me/.local/state/pwshpy/log.jsonl
+# .env: LIB_LOG_RICH__RING_BUFFER_CHECKPOINT=/home/me/.local/state/pwshpy/log.jsonl
 # ring_buffer_checkpoint = ""
 
 # ------------------------------------------------------------------------------

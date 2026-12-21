@@ -5,6 +5,8 @@
 This guide collects every supported method to install `pwshpy`, including
 isolated environments and system package managers. Pick the option that matches your workflow.
 
+pwshpy needs Python 3.10 or newer. `uv` fetches a matching Python itself when the machine has none.
+
 
 ## We recommend `uv` to install the package
 
@@ -93,7 +95,7 @@ pip install -e ".[dev]"
 pip install .
 ```
 
-## Per-User Installation (No Virtualenv) - from local
+## Per-User Installation (No Virtualenv)
 
 ```bash
 # install from PyPI
@@ -121,8 +123,8 @@ pipx install "git+https://github.com/bitranox/pwshpy"
 # optional install from local
 pipx install .
 pipx upgrade pwshpy
-# install from Git tag
-pipx install "git+https://github.com/bitranox/pwshpy@v1.1.0"
+# install from a Git tag (replace vX.Y.Z with a release tag)
+pipx install "git+https://github.com/bitranox/pwshpy@vX.Y.Z"
 ```
 
 ## From Build Artifacts
@@ -162,20 +164,35 @@ All methods register the `pwshpy` command on your PATH.
 This repository commits a `uv.lock`. It pins every package the project needs, transitive
 dependencies included, to an exact version and to the hashes of that version's files. The
 `exclude-newer` setting under `[tool.uv]` in `pyproject.toml` adds a cooldown: uv leaves any
-release younger than that out of the lock. CI installs from the lock, so a hijacked release that
-gets pulled again within the cooldown never reaches our builds, and a file whose hash does not
-match is refused.
+third-party release younger than that out of the lock. The project's own packages, listed under
+`exclude-newer-package`, are exempt. An install from the lock (`uv sync --locked`, or a CI run started
+by hand) therefore never takes a hijacked third-party release that is pulled again within the
+cooldown, and a file whose hash does not match is refused. The nightly CI run is the exception: it
+resolves afresh with a shorter cooldown of 2 days, to find a breaking dependency release early.
 
 That protection stays in this repository. The installable package declares only lower bounds
 (`>=`) for its dependencies, so a plain `pip install` takes the newest release of every transitive
 dependency at the moment you run it. If one of them was hijacked an hour earlier, you get the
 hijacked version. `pipx install` and `uv tool install` without options do the same.
 
-To install the command line tool with a cooldown of your own (uv then skips any release younger
-than 7 days, transitive ones included), or to run the exact tree our CI tests:
+To install the command line tool with a cooldown of your own, let uv skip any third-party release
+younger than 7 days, transitive ones included. pwshpy and its own libraries are exempt here: a new
+pwshpy can need a library release of the same day, and without the exemptions uv installs an older
+pwshpy without saying so.
 
 ```bash
-uv tool install --exclude-newer "7 days" pwshpy
+uv tool install --exclude-newer "7 days" \
+    --exclude-newer-package pwshpy=false \
+    --exclude-newer-package lib-cli-exit-tools=false \
+    --exclude-newer-package lib-layered-config=false \
+    --exclude-newer-package lib-log-rich=false \
+    --exclude-newer-package lib-registry=false \
+    pwshpy
+```
+
+To run the exact tree of this repository's lock instead:
+
+```bash
 git clone https://github.com/bitranox/pwshpy.git && cd pwshpy && uv sync --locked && uv run pwshpy --help
 ```
 
@@ -185,5 +202,12 @@ an example) and commit the `uv.lock` that `uv add pwshpy` writes:
 ```toml
 [tool.uv]
 exclude-newer = "7 days"
+
+[tool.uv.exclude-newer-package]
+pwshpy = false
+lib-cli-exit-tools = false
+lib-layered-config = false
+lib-log-rich = false
+lib-registry = false
 ```
 

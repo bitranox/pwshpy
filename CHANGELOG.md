@@ -6,6 +6,11 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Docs
+
+- The `using-pwsh` skill (plugin 1.25.1): `pwshpy pack --elevate`, the argument limit under Windows
+  PowerShell 5.1, no key prompt at the end of an elevated run, and what exit code 77 leaves out.
+
 ## [1.25.0] - 2026-12-22
 
 ### Added

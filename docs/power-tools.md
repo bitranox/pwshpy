@@ -455,6 +455,7 @@ to your script untouched. The `.ps1` spells them `-PwshPy...`; the `.sh` spells 
 | `-PwshPyNoInstallUv` | `--pwshpy-no-install-uv` | fail with exit 127 instead of installing uv; never runs `uv self update` (an older uv fails too)                                                                              |
 | `-PwshPyElevate`     | `--pwshpy-elevate`       | relaunch elevated first (UAC on Windows, `sudo` on POSIX); exit 77 if refused; implied by `pwshpy pack --elevate`                                                             |
 | `-PwshPyUv PATH`     | `--pwshpy-uv PATH`       | run the uv at this absolute path, no search and no install; exit 64 if relative or empty, 127 if there is none                                                                |
+| `-PwshPyVerbose`     | `--pwshpy-verbose`       | name each `PATH` directory an elevated run leaves off uv's `PATH`, with the reason, instead of only their number                                                              |
 | `-PwshPyHelp`        | `--pwshpy-help`          | show the artefact's own help                                                                                                                                                  |
 | `--`                 | `--`                     | end of the artefact's switches: every word after it goes to your script (see below)                                                                                           |
 
@@ -609,7 +610,7 @@ Details worth knowing:
   root's own `~/.curlrc` (curl) or `/etc/wgetrc` or `~/.wgetrc` (wget); the caller's
   `https_proxy`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE` do not apply, the system's CA
   store does. A refused `uv` is skipped with a `pwshpy:
-  skipping uv at <path>: <reason>` line on stderr and the next one is tried; an elevated `.ps1`
+  skipping uv at <path>: <reason>` line on stderr, once per run, and the next one is tried; an elevated `.ps1`
   child relays those lines to the parent. A `-PwshPyUv` / `--pwshpy-uv` path is used as given when
   not elevated; elevated it must pass the same check or the run stops with `pwshpy: refusing the uv
   given with ...` and exit 127, without searching further. Not elevated, nothing changes: the first
@@ -622,10 +623,12 @@ Details worth knowing:
   write would run with the elevated rights. Elevated (an administrator token, SYSTEM, or root,
   decided exactly as for the `uv` check above), the runner judges each directory of the caller's
   `PATH` by the same rule as a `uv` (on POSIX root alone; on Windows the trusted accounts listed
-  above) and starts uv on the ones that pass, in their order. Each directory left out is named on
-  stderr with a `pwshpy: leaving <dir> off uv's PATH: <reason> (...)` line, except an absolute entry
-  naming nothing that exists (an uninstalled program's directory), which holds nothing uv could run
-  and is left off without a line. A relative entry names the working directory and is left out like
+  above) and starts uv on the ones that pass, in their order. The directories left out get one
+  `pwshpy: note: <n> PATH directories left off uv's PATH, ...` line together on stderr; it is not an
+  error. With `-PwshPyVerbose` / `--pwshpy-verbose` each is named instead, once, with a `pwshpy:
+  leaving <dir> off uv's PATH: <reason> (...)` line. An absolute entry naming nothing that exists (an
+  uninstalled program's directory) holds nothing uv could run and is left off without being counted
+  or named. A relative entry names the working directory and is left out like
   any untrusted one. In a `.sh` run a leading or inner
   empty entry is named and left out the same way; a trailing one is dropped by the shell's field
   splitting without a line, and is left off all the same. The `.ps1` drops every empty entry

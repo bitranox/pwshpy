@@ -36,6 +36,8 @@
                             with `pwshpy pack --elevate` does this without the switch
                             (-PwshPyInfo shows "elevate : yes" then)
         -PwshPyUv PATH      run the uv at this absolute path instead of searching for one
+        -PwshPyVerbose      name each PATH directory an elevated run leaves off uv's PATH,
+                            with the reason, instead of only their number
         --                  end of these switches: every word after it goes to the script
 
     The switches are read anywhere on the line and in any case, up to the first `--`. A `--` that
@@ -798,6 +800,9 @@ function Write-PwshPyNotice {
     [Console]::Error.WriteLine($Message)
 }
 
+# The lines Test-PwshPyUvAcceptable has printed.
+$PwshPyNamedUv = New-Object 'System.Collections.Generic.HashSet[string]'
+
 function Test-PwshPyUvAcceptable {
     param([string] $Candidate)
 
@@ -805,20 +810,26 @@ function Test-PwshPyUvAcceptable {
     # reason a different uv ran (or none) is visible.
     $why = Get-PwshPyUvDistrust -Path $Candidate
     if (-not $why) { return $true }
-    Write-PwshPyNotice "pwshpy: skipping uv at ${Candidate}: $why (an elevated run only runs a uv no other account can modify)"
+    # Once per uv and reason: the same uv is met again when PATH names its directory twice, when a fixed
+    # install location is on PATH too, and in the search after an install.
+    $line = "pwshpy: skipping uv at ${Candidate}: $why (an elevated run only runs a uv no other account can modify)"
+    if ($PwshPyNamedUv.Add($line)) { Write-PwshPyNotice $line }
     return $false
 }
 
 function Get-PwshPyTrustedPath {
     param([string] $Path)
 
-    # The directories of the PATH $Path an elevated run lets uv see, in order, each one left out named
-    # on stderr. uv runs git for a git dependency (and a build backend may too) by searching PATH, so a
+    # The directories of the PATH $Path an elevated run lets uv see, in order. Those left out get one
+    # line together on stderr, or with -PwshPyVerbose a line each: an ordinary Windows PATH holds a dozen
+    # of them, and a line each reads as a dozen errors to someone who only started a program. uv runs git for a git dependency (and a build backend may too) by searching PATH, so a
     # directory another account can write would decide what runs elevated ([107]); each is judged by the
     # same walk as a uv, with '.' appended so the walk judges the directory itself as the leaf. An
     # empty entry is dropped silently (a trailing separator is common on Windows); a relative one names
     # the working directory and is left out like any untrusted one.
     $kept = New-Object System.Collections.Generic.List[string]
+    # A set, so a directory PATH names twice is named and counted once.
+    $left = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($directory in ($Path -split [IO.Path]::PathSeparator)) {
         if (-not $directory) { continue }
         try {
@@ -831,12 +842,16 @@ function Get-PwshPyTrustedPath {
             # A directory that does not exist holds nothing uv could run, so it is left off without a
             # line (an uninstalled program's PATH entry is common). Asked only of a local absolute path
             # once the walk refused it: a share is refused before anything is read from it.
-            if (-not (Test-PwshPyMissingDirectory -Path $directory)) {
+            if (-not (Test-PwshPyMissingDirectory -Path $directory) -and $left.Add($directory) -and $PwshPyVerbose) {
                 Write-PwshPyNotice "pwshpy: leaving $directory off uv's PATH: $why (an elevated run lets uv run git and other tools only from directories no other account can modify)"
             }
             continue
         }
         $kept.Add($directory)
+    }
+    if ($left.Count -gt 0 -and -not $PwshPyVerbose) {
+        $directories = if ($left.Count -eq 1) { 'directory' } else { 'directories' }
+        Write-PwshPyNotice "pwshpy: note: $($left.Count) PATH $directories left off uv's PATH, because another account might be able to change what is in there. This is not an error, and the script still gets the whole PATH (-PwshPyVerbose shows the details)"
     }
     return ($kept -join [IO.Path]::PathSeparator)
 }
@@ -3022,6 +3037,7 @@ try {
     $PwshPyRelaunched = $false
     $PwshPyInfo = $false
     $PwshPyHelp = $false
+    $PwshPyVerbose = $false
     $PwshPyRelay = $null
     $PwshPyRelayCwd = $null
     $PwshPyRelayCwdUnc = $null
@@ -3063,6 +3079,7 @@ try {
         switch -Exact ($text) {
             '-PwshPyClean' { $PwshPyClean = $true; [void]$PwshPyRelaunchSwitches.Add($text); continue }
             '-PwshPyNoInstallUv' { $PwshPyNoInstallUv = $true; [void]$PwshPyRelaunchSwitches.Add($text); continue }
+            '-PwshPyVerbose' { $PwshPyVerbose = $true; [void]$PwshPyRelaunchSwitches.Add($text); continue }
             '-PwshPyElevate' { $PwshPyWantElevate = $true; continue }
             '-PwshPyRelaunched' { $PwshPyRelaunched = $true; continue }
             '-PwshPyInfo' { $PwshPyInfo = $true; continue }

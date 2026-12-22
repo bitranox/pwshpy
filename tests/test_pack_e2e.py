@@ -937,6 +937,27 @@ def test_info_names_whether_the_runner_elevates_by_default(tmp_path: Path, eleva
 @pytest.mark.os_posix
 @pytest.mark.skipif(sys.platform == "win32", reason="the sudo double needs a POSIX host")
 @pytest.mark.skipif(RUNNING_AS_ROOT, reason="the runner skips elevation when already root")
+def test_the_relaunch_passes_the_verbose_switch_on(tmp_path: Path) -> None:
+    """-PwshPyVerbose reaches the elevated run, the one that prints, and never the script; after ``--``
+    the same word is the script's and the relaunch gets no switch."""
+    runner, _, calls, environment = _packed_to_elevate(tmp_path, grant=True)
+    result = _run(runner, "-PwshPyVerbose", "word", env=environment)
+    assert result.returncode == 9, result.stdout + result.stderr
+    assert "argv:['word']" in result.stdout, result.stdout
+    (relaunch,) = _relaunches(calls, runner)
+    assert " -PwshPyVerbose -- word" in relaunch, relaunch
+    calls.unlink()
+    result = _run(runner, "--", "-PwshPyVerbose", env=environment)
+    assert "argv:['-PwshPyVerbose']" in result.stdout, result.stdout + result.stderr
+    (relaunch,) = _relaunches(calls, runner)
+    assert " -- -PwshPyVerbose" in relaunch, relaunch
+    assert relaunch.count("-PwshPyVerbose") == 1, relaunch
+
+
+@pytest.mark.local_only
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32", reason="the sudo double needs a POSIX host")
+@pytest.mark.skipif(RUNNING_AS_ROOT, reason="the runner skips elevation when already root")
 def test_elevate_switch_forwards_the_clean_switch(tmp_path: Path) -> None:
     """-PwshPyClean survives the relaunch: a stray file in the cached tree is gone afterwards."""
     manifest = pack_script(_project(tmp_path, exit_code=4))
@@ -3448,7 +3469,7 @@ def test_an_elevated_run_leaves_an_untrusted_directory_off_uvs_path(tmp_path: Pa
     entry first")."""
     planted = _user_writable_dir(tmp_path / "planted-bin")
     runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
-    result = _run_with_path(tmp_path, runner, path_first=[planted, *uv_dirs])
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[planted, *uv_dirs])
     assert result.returncode == 0, result.stdout + result.stderr
     leaving = f"pwshpy: leaving {planted} off uv's PATH: {_writable_by_others(planted)}"
     assert leaving in result.stderr, result.stderr
@@ -3459,11 +3480,60 @@ def test_an_elevated_run_leaves_an_untrusted_directory_off_uvs_path(tmp_path: Pa
 
 
 @pytest.mark.local_only
+@pytest.mark.parametrize("planted_count", [0, 1, 3])
+def test_an_elevated_run_sums_up_the_directories_left_off_uvs_path(tmp_path: Path, planted_count: int) -> None:
+    """Without -PwshPyVerbose the directories left out get one line together, naming their number and the
+    switch that lists them; none left out, no line. The number is that of the lines the same run prints
+    with the switch: pwsh puts a directory of its own on PATH, which this host may or may not trust."""
+    planted = [_user_writable_dir(tmp_path / f"planted-{number}") for number in range(planted_count)]
+    runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
+    path = [*planted, *planted[:1], *uv_dirs]
+    detailed = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=path, inherit_path=False)
+    count = detailed.stderr.count("pwshpy: leaving ")
+    assert count >= planted_count, detailed.stderr
+    result = _run_with_path(tmp_path, runner, path_first=path, inherit_path=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line for line in result.stderr.splitlines() if "off uv's PATH" in line]
+    assert len(lines) == min(count, 1), result.stderr
+    if count:
+        noun = "directory" if count == 1 else "directories"
+        assert lines[0].startswith(f"pwshpy: note: {count} PATH {noun} left off uv's PATH, "), lines
+        assert "-PwshPyVerbose" in lines[0], lines
+
+
+@pytest.mark.local_only
+def test_verbose_names_each_directory_left_off_uvs_path_once(tmp_path: Path) -> None:
+    """-PwshPyVerbose names every directory left out, one PATH names twice only once, and prints no sum."""
+    planted = [_user_writable_dir(tmp_path / f"planted-{number}") for number in range(2)]
+    runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
+    path = [*planted, planted[0], *uv_dirs]
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=path, inherit_path=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for directory in planted:
+        assert result.stderr.count(f"pwshpy: leaving {directory} off uv's PATH: ") == 1, result.stderr
+    assert "pwshpy: note: " not in result.stderr, result.stderr
+
+
+@pytest.mark.local_only
+def test_an_elevated_run_names_a_refused_uv_once(tmp_path: Path) -> None:
+    """A uv in a directory PATH names twice is skipped with one line."""
+    planted = _user_writable_dir(tmp_path / "planted-bin")
+    name = "uv.exe" if sys.platform == "win32" else "uv"
+    shutil.copy(str(shutil.which("uv")), planted / name)
+    (planted / name).chmod(0o755)
+    runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
+    result = _run_with_path(tmp_path, runner, path_first=[planted, planted, *uv_dirs], inherit_path=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr.count(_UV_SKIPPED) == 1, result.stderr
+    assert os.path.normcase(f"{_UV_SKIPPED} {planted / name}:") in os.path.normcase(result.stderr), result.stderr
+
+
+@pytest.mark.local_only
 def test_a_run_that_is_not_elevated_leaves_uvs_path_alone(tmp_path: Path) -> None:
     """Control: not elevated, nothing is filtered or named."""
     planted = _user_writable_dir(tmp_path / "planted-bin")
     runner, uv_dirs = _path_runner(tmp_path, elevated="$false")
-    result = _run_with_path(tmp_path, runner, path_first=[planted, *uv_dirs])
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[planted, *uv_dirs])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "off uv's PATH" not in result.stderr, result.stderr
     assert str(planted) in _reported_path(result).split(os.pathsep), result.stdout
@@ -3504,7 +3574,7 @@ def test_an_elevated_windows_run_never_runs_a_planted_git(tmp_path: Path) -> Non
     entry.write_text(f'# /// script\n# dependencies = ["{_git_requirement(tmp_path)}"]\n# ///\nprint("ran")\n')
     runner = _elevation_stand_in(Path(pack_script(entry).output_path), tmp_path / "git_stand_in.ps1", elevated="$true")
     result = _run_with_path(
-        tmp_path, runner, path_first=[planted, trusted.parent], env={"UV_PYTHON_DOWNLOADS": "never"}
+        tmp_path, runner, "-PwshPyVerbose", path_first=[planted, trusted.parent], env={"UV_PYTHON_DOWNLOADS": "never"}
     )
     assert fetched_git_source(default_uv_cache_dir(tmp_path)), "uv fetched no git source: " + result.stderr
     assert str(planted / "git.exe") not in result.stderr, result.stderr
@@ -3588,7 +3658,7 @@ def test_a_posix_root_run_never_runs_a_git_planted_on_path(tmp_path: Path, eleva
     source = f'# /// script\n# dependencies = ["{_git_requirement(tmp_path)}"]\n# ///\nprint("ran")\n'
     runner, head = _python_runner(tmp_path, elevated=elevated, source=source)
     environment = {**interpreter_probe_env(tmp_path, managed=managed), "UV_OFFLINE": "1"}
-    result = _run_with_path(tmp_path, runner, path_first=[planted, *head], env=environment, cwd=_clean_cwd(tmp_path))
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[planted, *head], env=environment, cwd=_clean_cwd(tmp_path))
     caches = (default_uv_cache_dir(tmp_path), tmp_path / "uv-cache")
     assert any(fetched_git_source(cache) for cache in caches), "uv fetched no git source: " + result.stderr
     assert marker.exists() is planted_runs, result.stdout + result.stderr
@@ -3703,7 +3773,7 @@ def test_an_elevated_run_leaves_a_network_path_off_uvs_path(tmp_path: Path, spel
     shared = _private_dir(tmp_path / "shared-bin")
     entry = _NETWORK_SPELLINGS[spelling](_admin_share(shared))
     runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
-    result = _run_with_path(tmp_path, runner, path_first=[entry, shared, *uv_dirs])
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[entry, shared, *uv_dirs])
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"pwshpy: leaving {entry} off uv's PATH: {_NETWORK_PATH} (" in result.stderr, result.stderr
     assert f"pwshpy: leaving {shared} off" not in result.stderr, result.stderr
@@ -3725,7 +3795,7 @@ def test_an_elevated_run_leaves_a_link_to_a_network_path_off_uvs_path(tmp_path: 
     share = _admin_share(_private_dir(tmp_path / "shared-bin"))
     link = _network_link(tmp_path, share)
     runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
-    result = _run_with_path(tmp_path, runner, path_first=[link, *uv_dirs])
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[link, *uv_dirs])
     assert result.returncode == 0, result.stdout + result.stderr
     refused = f"pwshpy: leaving {link} off uv's PATH: the link {link} points to {share}: {_NETWORK_PATH} ("
     assert refused in result.stderr, result.stderr
@@ -3890,7 +3960,7 @@ def test_an_elevated_run_leaves_a_mapped_network_drive_off_uvs_path(
     directory spelled locally passes the walk (the control): only the drive's type refuses it."""
     entry, shared = mapped_drive
     runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
-    result = _run_with_path(tmp_path, runner, path_first=[entry, shared, *uv_dirs])
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[entry, shared, *uv_dirs])
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"pwshpy: leaving {entry} off uv's PATH: {_NETWORK_PATH} (" in result.stderr, result.stderr
     assert f"pwshpy: leaving {shared} off" not in result.stderr, result.stderr
@@ -3905,7 +3975,7 @@ def test_an_elevated_run_keeps_an_extended_length_local_path_on_uvs_path(tmp_pat
     Join-Path finds no drive in that spelling: the walk judges it as ``C:\\...``."""
     entry = "\\\\?\\" + str(_private_dir(tmp_path / "long-bin"))
     runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
-    result = _run_with_path(tmp_path, runner, path_first=[entry, *uv_dirs])
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[entry, *uv_dirs])
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"pwshpy: leaving {entry} off uv's PATH: " not in result.stderr, result.stderr
 
@@ -3918,7 +3988,7 @@ def test_an_elevated_run_judges_an_extended_length_path_by_its_acl(tmp_path: Pat
     ACL (the reason names the Users grant), on pwsh 7 and Windows PowerShell 5.1 alike."""
     entry = "\\\\?\\" + str(_user_writable_dir(tmp_path / "long-open-bin"))
     runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
-    result = _run_with_path(tmp_path, runner, path_first=[entry, *uv_dirs])
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[entry, *uv_dirs])
     assert result.returncode == 0, result.stdout + result.stderr
     leaving = f"pwshpy: leaving {entry} off uv's PATH: "
     refusal = next(line for line in result.stderr.splitlines() if line.startswith(leaving))
@@ -4168,6 +4238,7 @@ def test_an_elevated_windows_run_keeps_the_installed_uvs_directory_on_path(tmp_p
     result = _run_with_path(
         tmp_path,
         runner,
+        "-PwshPyVerbose",
         path_first=[system],
         inherit_path=False,
         install_uv=True,
@@ -8687,7 +8758,7 @@ def test_an_elevated_run_leaves_a_missing_path_directory_off_uvs_path_silently(t
     missing = tmp_path / "uninstalled" / "Scripts"
     planted = _user_writable_dir(tmp_path / "planted-bin")
     runner, uv_dirs = _path_runner(tmp_path, elevated="$true")
-    result = _run_with_path(tmp_path, runner, path_first=[missing, planted, *uv_dirs])
+    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[missing, planted, *uv_dirs])
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"pwshpy: leaving {missing} off uv's PATH" not in result.stderr, result.stderr
     assert f"pwshpy: leaving {planted} off uv's PATH: {_writable_by_others(planted)}" in result.stderr

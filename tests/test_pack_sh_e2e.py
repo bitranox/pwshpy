@@ -740,6 +740,22 @@ def test_elevate_keeps_the_double_dash_boundary(tmp_path: Path) -> None:
 
 
 @_needs_non_root
+def test_elevate_passes_the_verbose_switch_on(tmp_path: Path) -> None:
+    """--pwshpy-verbose reaches the root run, the one that prints, and never the script; after ``--`` the
+    same word is the script's and the relaunch gets no switch."""
+    runner, _, environment = _elevate_setup(tmp_path, grant=True)
+    calls = tmp_path / "sudo-calls.txt"
+    result = _run(["sh"], runner, "--pwshpy-elevate", "--pwshpy-verbose", "word", env=environment)
+    assert result.returncode == 9, result.stderr
+    assert "argv:['word']" in result.stdout, result.stdout
+    assert " --pwshpy-relaunched --pwshpy-verbose -- word" in calls.read_text(encoding="utf-8")
+    calls.unlink()
+    result = _run(["sh"], runner, "--pwshpy-elevate", "--", "--pwshpy-verbose", env=environment)
+    assert "argv:['--pwshpy-verbose']" in result.stdout, result.stdout + result.stderr
+    assert " --pwshpy-relaunched -- --pwshpy-verbose" in calls.read_text(encoding="utf-8")
+
+
+@_needs_non_root
 def test_elevate_forwards_the_clean_switch(tmp_path: Path) -> None:
     """--pwshpy-clean survives the relaunch: a stray file in the cached tree is gone afterwards."""
     runner, _, environment = _elevate_setup(tmp_path, grant=True)
@@ -2794,11 +2810,75 @@ def test_as_root_uv_never_runs_a_git_planted_on_path(tmp_path: Path, shell_id: s
     planted = _planted_git(tmp_path, marker)
     runner, uv = _git_dependency_runner(tmp_path, as_root=True)
     environment = _git_env(tmp_path, planted, uv)
-    result = _run_in(shell, runner, "--pwshpy-no-install-uv", env=environment, cwd=_work_dir(tmp_path))
+    result = _run_in(shell, runner, "--pwshpy-no-install-uv", "--pwshpy-verbose", env=environment, cwd=_work_dir(tmp_path))
     assert fetched_git_source(default_uv_cache_dir(tmp_path)), "uv fetched no git source: " + result.stderr
     assert not marker.exists(), result.stdout + result.stderr
     leaving = f"pwshpy: leaving {planted} off uv's PATH: its directory {planted} is writable by every account"
     assert leaving in result.stderr, result.stderr
+
+
+def _open_dirs(tmp_path: Path, count: int) -> list[Path]:
+    """``count`` directories every account may write."""
+    made = [tmp_path / f"open-{number}" for number in range(count)]
+    for directory in made:
+        directory.mkdir()
+        directory.chmod(0o777)
+    return made
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+@pytest.mark.parametrize(
+    ("count", "said"),
+    [(0, None), (1, "1 PATH directory"), (3, "3 PATH directories")],
+    ids=["none", "one", "three"],
+)
+def test_as_root_the_directories_left_off_uvs_path_are_summed_up(
+    tmp_path: Path, shell_id: str, shell: list[str], count: int, said: str | None
+) -> None:
+    """Without --pwshpy-verbose the directories left out get one line together, one PATH names twice
+    counted once, naming the switch that lists them; none left out, no line."""
+    _needs_managed_python()
+    opened = _open_dirs(tmp_path, count)
+    runner, uv = _python_runner(tmp_path, as_root=True)
+    environment = _trust_env(tmp_path, uv.parent)
+    environment["PATH"] = os.pathsep.join(map(str, [*opened, *opened[:1], uv.parent, "/usr/bin", "/bin"]))
+    shell = [shutil.which(shell[0]) or shell[0], *shell[1:]]
+    result = _run_in(shell, runner, "--pwshpy-no-install-uv", env=environment, cwd=_work_dir(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line for line in result.stderr.splitlines() if "off uv's PATH" in line]
+    assert len(lines) == (0 if said is None else 1), result.stderr
+    if said is not None:
+        assert lines[0].startswith(f"pwshpy: note: {said} left off uv's PATH, "), lines
+        assert "--pwshpy-verbose" in lines[0], lines
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_as_root_verbose_names_each_directory_left_off_uvs_path_once(
+    tmp_path: Path, shell_id: str, shell: list[str]
+) -> None:
+    """--pwshpy-verbose names every directory left out, one PATH names twice only once, and prints no sum."""
+    _needs_managed_python()
+    opened = _open_dirs(tmp_path, 2)
+    runner, uv = _python_runner(tmp_path, as_root=True)
+    environment = _trust_env(tmp_path, *opened, opened[0], uv.parent)
+    arguments = ("--pwshpy-no-install-uv", "--pwshpy-verbose")
+    result = _run_in(shell, runner, *arguments, env=environment, cwd=_work_dir(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    for directory in opened:
+        assert result.stderr.count(f"pwshpy: leaving {directory} off uv's PATH: ") == 1, result.stderr
+    assert "pwshpy: note: " not in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("shell_id,shell", _SHELLS, ids=[s[0] for s in _SHELLS])
+def test_as_root_a_refused_uv_is_named_once(tmp_path: Path, shell_id: str, shell: list[str]) -> None:
+    """A uv in a directory PATH names twice is skipped with one line."""
+    _needs_managed_python()
+    planted = _planted_uv(tmp_path)
+    runner, uv = _python_runner(tmp_path, as_root=True)
+    environment = _trust_env(tmp_path, planted.parent, planted.parent, uv.parent)
+    result = _run_in(shell, runner, "--pwshpy-no-install-uv", env=environment, cwd=_work_dir(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr.count(f"{_UV_SKIPPED} {planted}:") == 1, result.stderr
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -2808,7 +2888,7 @@ def test_not_root_uv_runs_the_git_first_on_path(tmp_path: Path) -> None:
     planted = _planted_git(tmp_path, marker)
     runner, uv = _git_dependency_runner(tmp_path, as_root=False)
     environment = _git_env(tmp_path, planted, uv)
-    result = _run_in(["sh"], runner, "--pwshpy-no-install-uv", env=environment, cwd=_work_dir(tmp_path))
+    result = _run_in(["sh"], runner, "--pwshpy-no-install-uv", "--pwshpy-verbose", env=environment, cwd=_work_dir(tmp_path))
     assert marker.exists(), result.stdout + result.stderr
     assert "off uv's PATH" not in result.stderr, result.stderr
 
@@ -3026,7 +3106,7 @@ def test_as_root_uv_runs_on_exactly_the_trusted_path_entries(
     environment["PATH"] = os.pathsep.join(_fill(entry, names) for entry in caller)
     # The shell is looked up on the child's PATH, which may not hold the system directories.
     shell = [shutil.which(shell[0]) or shell[0], *shell[1:]]
-    result = _run_in(shell, runner, "--pwshpy-no-install-uv", env=environment, cwd=_work_dir(tmp_path))
+    result = _run_in(shell, runner, "--pwshpy-no-install-uv", "--pwshpy-verbose", env=environment, cwd=_work_dir(tmp_path))
     assert result.returncode == 0, result.stdout + result.stderr
     assert record.read_text(encoding="utf-8") == os.pathsep.join(_fill(entry, names) for entry in kept), result.stderr
     assert result.stderr.count("pwshpy: leaving ") == len(left_off), result.stderr
@@ -3688,7 +3768,7 @@ def test_as_root_a_missing_path_directory_is_left_off_uvs_path_silently(
     planted = _planted_uv(tmp_path).parent
     runner, uv = _python_runner(tmp_path, as_root=True)
     environment = _trust_env(tmp_path, missing, planted, uv.parent)
-    result = _run_in(shell, runner, "--pwshpy-no-install-uv", env=environment, cwd=_work_dir(tmp_path))
+    result = _run_in(shell, runner, "--pwshpy-no-install-uv", "--pwshpy-verbose", env=environment, cwd=_work_dir(tmp_path))
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"pwshpy: leaving {missing} off uv's PATH" not in result.stderr, result.stderr
     assert f"pwshpy: leaving {planted} off uv's PATH: " in result.stderr, result.stderr

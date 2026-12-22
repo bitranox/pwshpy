@@ -25,6 +25,8 @@
 #                            packed with `pwshpy pack --elevate` does this without the
 #                            switch (--pwshpy-info shows "elevate : yes" then)
 #     --pwshpy-uv PATH       run the uv at this absolute path instead of searching for one
+#     --pwshpy-verbose       name each PATH directory a root run leaves off uv's PATH, with
+#                            the reason, instead of only their number
 #     --                     end of these switches: every word after it goes to the script
 #
 # The switches are read up to the first word that is not one of them (exact case); a `--` there is
@@ -331,6 +333,8 @@ pwshpy_unpack_locked() {
 # that account root: where it was found (PATH, a fixed location) proves nothing, who can write it
 # does. The accounts trusted to own what root runs: root alone (a test seam widens this list).
 PWSHPY_TRUSTED_UIDS=0
+# The lines pwshpy_uv_acceptable has printed.
+PWSHPY_NAMED_UV=
 
 # Sets PWSHPY_ST_MODE / PWSHPY_ST_UID / PWSHPY_ST_GID from ls -ldn, the one listing every POSIX
 # system has (stat's flags differ between GNU, BSD and busybox). IFS is pinned for the read alone:
@@ -525,7 +529,14 @@ pwshpy_uv_acceptable() {
     if [ -z "$_ua_why" ]; then
         return 0
     fi
-    printf '%s\n' "pwshpy: skipping uv at $1: $_ua_why (as root only a uv no other account can modify is run)" >&2
+    # Once per uv and reason: the same uv is met again when PATH names its directory twice, when a fixed
+    # install location is on PATH too, and in the search after an install.
+    _ua_line="pwshpy: skipping uv at $1: $_ua_why (as root only a uv no other account can modify is run)"
+    case $PWSHPY_NAMED_UV in
+        *"$_ua_line"*) return 1 ;;
+    esac
+    PWSHPY_NAMED_UV="$PWSHPY_NAMED_UV$_ua_line"
+    printf '%s\n' "$_ua_line" >&2
     return 1
 }
 
@@ -540,15 +551,17 @@ pwshpy_uv_home() {
     fi
 }
 
-# Prints the uv to run. Not root: the first uv on PATH, then the fixed install locations. As root:
-# EVERY uv on PATH in order, then the fixed locations, the first that passes pwshpy_uv_acceptable -
-# a planted uv early on PATH must not hide a trusted one later on it. With a minimum "$1" (X.Y.Z),
-# after a fresh install, the first such uv that is that version or later.
+# Sets PWSHPY_FOUND_UV to the uv to run and returns 0, or returns 1. Not printed for a $(...): what
+# pwshpy_uv_acceptable remembers as named would be lost with the subshell. Not root: the first uv on
+# PATH, then the fixed install locations. As root: EVERY uv on PATH in order, then the fixed locations,
+# the first that passes pwshpy_uv_acceptable - a planted uv early on PATH must not hide a trusted one
+# later on it. With a minimum "$1" (X.Y.Z), after a fresh install, the first such uv that is that
+# version or later.
 pwshpy_find_uv() {
     _fu_min=${1:-}
     if [ "$PWSHPY_AS_ROOT" != "1" ] && [ -z "$_fu_min" ]; then
         if _fu_first=$(command -v uv 2>/dev/null); then
-            printf '%s' "$_fu_first"
+            PWSHPY_FOUND_UV="$_fu_first"
             return 0
         fi
     else
@@ -567,7 +580,7 @@ pwshpy_find_uv() {
             set +f
             # An empty PATH entry means the working directory; spelled "." it is refused as relative.
             if pwshpy_uv_acceptable "${_fu_dir:-.}/uv" && pwshpy_uv_meets "${_fu_dir:-.}/uv" "$_fu_min"; then
-                printf '%s' "${_fu_dir:-.}/uv"
+                PWSHPY_FOUND_UV="${_fu_dir:-.}/uv"
                 return 0
             fi
         done
@@ -587,7 +600,7 @@ pwshpy_find_uv() {
     fi
     for _c in "$_fu_home/.local/bin/uv" "$_fu_home/.cargo/bin/uv" /usr/local/bin/uv "$_fu_xdg" "$_fu_cargo"; do
         if pwshpy_uv_acceptable "$_c" && pwshpy_uv_meets "$_c" "$_fu_min"; then
-            printf '%s' "$_c"
+            PWSHPY_FOUND_UV="$_c"
             return 0
         fi
     done
@@ -674,8 +687,8 @@ pwshpy_require_current_uv() {
     # install folder that already meets the minimum, such as the one an earlier run installed: judged
     # only by the first, every start downloaded uv again. Taken without a line: the old uv is not this
     # script's to report.
-    if ! pwshpy_version_at_least "$_cu_before" "$PWSHPY_MIN_UV" && _cu_current=$(pwshpy_find_uv "$PWSHPY_MIN_UV"); then
-        PWSHPY_UV=$_cu_current
+    if ! pwshpy_version_at_least "$_cu_before" "$PWSHPY_MIN_UV" && pwshpy_find_uv "$PWSHPY_MIN_UV"; then
+        PWSHPY_UV=$PWSHPY_FOUND_UV
         _cu_before=$(pwshpy_uv_version "$PWSHPY_UV")
     fi
     _cu_remedy="update it (uv self update) or install a current uv from https://astral.sh/uv"
@@ -718,9 +731,10 @@ pwshpy_require_current_uv() {
     _iu_announcement="installing a current uv for the current user from https://astral.sh/uv (this script"
     _iu_announcement="$_iu_announcement runs with uv $PWSHPY_MIN_UV or later) ..."
     pwshpy_install_uv
-    if ! PWSHPY_UV="$(pwshpy_find_uv "$PWSHPY_MIN_UV")"; then
+    if ! pwshpy_find_uv "$PWSHPY_MIN_UV"; then
         pwshpy_die "$_cu_why, and no uv $PWSHPY_MIN_UV or later was found after installing one: $_cu_remedy" 127
     fi
+    PWSHPY_UV=$PWSHPY_FOUND_UV
 }
 
 # Prints why the uv PWSHPY_UV cannot run a file packed with the minimum PWSHPY_MIN_UV, for its version
@@ -734,13 +748,16 @@ pwshpy_old_uv_reason() {
     fi
 }
 
-# Prints the directories of the PATH "$1" that a root run lets uv see, colon-joined, and names each
-# one it leaves out on stderr. uv runs git for a git dependency (and a build backend may too) by
+# Prints the directories of the PATH "$1" that a root run lets uv see, colon-joined. Those left out get
+# one line together on stderr, or with --pwshpy-verbose a line each. uv runs git for a git dependency (and a build backend may too) by
 # searching PATH, so a directory another account can write would decide what runs as root; each is
 # judged by the same walk as a uv, with "/." so the walk judges the directory itself as the leaf.
 # An empty or relative entry names the working directory and is left out like any untrusted one.
 pwshpy_trusted_path() {
     _tp_out=
+    # The directories left out, colon-separated, so one PATH names twice is named and counted once.
+    _tp_left=:
+    _tp_count=0
     _tp_oldifs=$IFS
     IFS=:
     set -f
@@ -755,6 +772,12 @@ pwshpy_trusted_path() {
             case $_tp_dir in
                 /*) [ -e "$_tp_dir" ] || [ -L "$_tp_dir" ] || continue ;;
             esac
+            case $_tp_left in
+                *":${_tp_dir:-.}:"*) continue ;;
+            esac
+            _tp_left="$_tp_left${_tp_dir:-.}:"
+            _tp_count=$((_tp_count + 1))
+            [ "$PWSHPY_VERBOSE" = "1" ] || continue
             _tp_why="$_tp_why (as root uv runs git and other tools only from directories no other account"
             printf '%s\n' "pwshpy: leaving ${_tp_dir:-.} off uv's PATH: $_tp_why can modify)" >&2
             continue
@@ -763,6 +786,13 @@ pwshpy_trusted_path() {
     done
     IFS=$_tp_oldifs
     set +f
+    if [ "$_tp_count" -gt 0 ] && [ "$PWSHPY_VERBOSE" != "1" ]; then
+        _tp_noun=directories
+        [ "$_tp_count" -ne 1 ] || _tp_noun=directory
+        _tp_note="$_tp_count PATH $_tp_noun left off uv's PATH, because another account might be able to change"
+        _tp_note="$_tp_note what is in there. This is not an error, and the script still gets the whole PATH"
+        printf '%s\n' "pwshpy: note: $_tp_note (--pwshpy-verbose shows the details)" >&2
+    fi
     printf '%s' "$_tp_out"
 }
 
@@ -1364,6 +1394,7 @@ PWSHPY_NO_INSTALL_UV=0
 PWSHPY_WANT_ELEVATE=$PWSHPY_PACKED_ELEVATE
 PWSHPY_RELAUNCHED=0
 PWSHPY_INFO=0
+PWSHPY_VERBOSE=0
 PWSHPY_UV_PIN=
 # The consumed value-less switches an elevated relaunch must pass on again, so the list needs no
 # quoting; --pwshpy-uv carries a path and is passed on separately, quoted.
@@ -1386,6 +1417,11 @@ while [ "$#" -gt 0 ]; do
         --pwshpy-no-install-uv)
             PWSHPY_NO_INSTALL_UV=1
             PWSHPY_FWD="$PWSHPY_FWD --pwshpy-no-install-uv"
+            shift
+            ;;
+        --pwshpy-verbose)
+            PWSHPY_VERBOSE=1
+            PWSHPY_FWD="$PWSHPY_FWD --pwshpy-verbose"
             shift
             ;;
         --pwshpy-elevate)
@@ -1541,7 +1577,8 @@ if [ -n "$PWSHPY_UV_PIN" ]; then
         fi
     fi
     PWSHPY_UV=$PWSHPY_UV_PIN
-elif PWSHPY_UV="$(pwshpy_find_uv)"; then
+elif pwshpy_find_uv; then
+    PWSHPY_UV=$PWSHPY_FOUND_UV
     # A pin above is used as given; with a packed minimum a found uv is self-updated, and replaced when
     # still older.
     if [ -n "$PWSHPY_MIN_UV" ]; then
@@ -1552,10 +1589,11 @@ else
         pwshpy_die "no usable uv was found and --pwshpy-no-install-uv was given. $PWSHPY_UV_HINT" 127
     fi
     pwshpy_install_uv
-    if ! PWSHPY_UV="$(pwshpy_find_uv "$PWSHPY_MIN_UV")"; then
+    if ! pwshpy_find_uv "$PWSHPY_MIN_UV"; then
         PWSHPY_UV_NEEDED=${PWSHPY_MIN_UV:+ (this script runs with uv $PWSHPY_MIN_UV or later)}
         pwshpy_die "no usable uv was found after installation$PWSHPY_UV_NEEDED. $PWSHPY_UV_HINT" 127
     fi
+    PWSHPY_UV=$PWSHPY_FOUND_UV
 fi
 
 # --- run --------------------------------------------------------------------------------

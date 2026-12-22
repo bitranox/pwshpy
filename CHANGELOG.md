@@ -6,6 +6,18 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- Packed runners: `-PwshPyVerbose` / `--pwshpy-verbose` names each `PATH` directory an elevated run
+  leaves off uv's `PATH`, with the reason. The elevated relaunch passes the switch on.
+
+### Changed
+
+- Packed runners, elevated: the `PATH` directories left off uv's `PATH` get one line together, with
+  their number and the note that this is not an error, instead of a line each. A `uv` the run skips is
+  named once instead of at every place the search meets it. Which directories and which `uv` a run
+  trusts has not changed.
+
 ## [1.23.1] - 2026-12-22
 
 ### Fixed

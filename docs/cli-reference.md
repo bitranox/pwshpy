@@ -502,14 +502,16 @@ packed sources (`-o DIR`, `--force`) so a pack can be edited and packed again. S
 [Power Tools](power-tools.md) for the artefact's own switches (`-PwshPyHelp` / `--pwshpy-help`,
 `-PwshPyInfo` / `--pwshpy-info`,
 `-PwshPyClean` / `--pwshpy-clean`, `-PwshPyNoInstallUv` / `--pwshpy-no-install-uv`,
-`-PwshPyElevate` / `--pwshpy-elevate`, `-PwshPyUv PATH` / `--pwshpy-uv PATH`). Run elevated (an
+`-PwshPyElevate` / `--pwshpy-elevate`, `-PwshPyUv PATH` / `--pwshpy-uv PATH`,
+`-PwshPyVerbose` / `--pwshpy-verbose`). Run elevated (an
 administrator token, SYSTEM or root) a runner only executes a `uv` that no account other than the
 running one, SYSTEM, Administrators, LOCAL SERVICE, NETWORK SERVICE and TrustedInstaller can modify,
 in its own directory or any directory above (on POSIX: root alone), skipping any other with a
 `pwshpy: skipping uv at` line on stderr; an untrusted `-PwshPyUv` / `--pwshpy-uv` path is refused with exit 127, and a
 relative one is a usage error (exit 64). Elevated, uv also runs on only the directories of the
-caller's `PATH` that pass the same rule, each one left out named with a
-`pwshpy: leaving <dir> off uv's PATH:` line, so a git dependency needs a `git` in such a directory
+caller's `PATH` that pass the same rule. One `pwshpy: note:` line gives the number of those left out;
+`-PwshPyVerbose` / `--pwshpy-verbose` names each with a `pwshpy: leaving <dir> off uv's PATH:` line.
+So a git dependency needs a `git` in such a directory
 (a system-wide install); the packed script gets the caller's whole `PATH` back. A root `.sh` run of a
 script with a git source also refuses that git (exit 127) when it is older than 2.32, which ignores
 `GIT_CONFIG_GLOBAL` (see [Power Tools](power-tools.md)).

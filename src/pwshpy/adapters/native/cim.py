@@ -34,14 +34,14 @@ Contents:
 
 from __future__ import annotations
 
-import importlib
 import re
 from collections.abc import Iterator, Mapping
 from typing import Any, NamedTuple, cast
 
 from ...domain.cim_methods import CimArgumentValue, is_read_only_cim_method
-from ...domain.errors import CimMethodNotAllowedError, NativeCallError, PlatformUnsupportedError
+from ...domain.errors import CimMethodNotAllowedError, NativeCallError
 from ...domain.records import CimInstance, CimMethodResult
+from .com_client import load_com_client
 from .marshal import com_hresult, com_outer_hresult, is_com_error, native_error
 
 # Matched with fullmatch: `$` alone would also accept a name followed by one trailing newline.
@@ -70,16 +70,12 @@ _STRING_INTEGERS = frozenset({_CIM_SINT64, _CIM_UINT64})
 _DECIMAL_RE = re.compile(r"-?[0-9]+")
 _BOOLEAN_WORDS = {"true": True, "false": False}
 _NO_TEXT = "WMI gave no error text"
+_NO_PYWIN32 = "The CIM/WMI subsystem requires pywin32 (Windows only); install pwshpy on Windows."
 
 
 def _load_wbem_service(namespace: str) -> Any:
     """Connect to a WMI namespace via the WBEM scripting locator (lazy pywin32 import)."""
-    try:
-        win32com_client: Any = importlib.import_module("win32com.client")
-    except ImportError as exc:  # pragma: no cover - only on a portable (non-Windows) install
-        raise PlatformUnsupportedError(
-            "The CIM/WMI subsystem requires pywin32 (Windows only); install pwshpy on Windows."
-        ) from exc
+    win32com_client = load_com_client(unavailable=_NO_PYWIN32)
     try:
         locator = win32com_client.Dispatch("WbemScripting.SWbemLocator")
         return locator.ConnectServer(".", namespace)
@@ -143,7 +139,7 @@ def _from_com(value: Any) -> Any:
     if isinstance(value, tuple):
         return tuple(_from_com(item) for item in cast("tuple[Any, ...]", value))
     if hasattr(value, "GetIDsOfNames") and hasattr(value, "Invoke"):
-        return importlib.import_module("win32com.client").Dispatch(value)
+        return load_com_client(unavailable=_NO_PYWIN32).Dispatch(value)
     return value
 
 

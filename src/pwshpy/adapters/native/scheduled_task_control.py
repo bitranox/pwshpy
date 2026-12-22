@@ -16,7 +16,6 @@ Contents:
 
 from __future__ import annotations
 
-import importlib
 import re
 from collections.abc import Sequence
 from datetime import timedelta
@@ -34,12 +33,14 @@ from ...domain.scheduling import (
     TaskSettings,
     TaskTrigger,
 )
+from .com_client import load_com_client
 from .marshal import from_task_multiple_instances, native_error, to_task_state
 from .task_readback import read_task_extras
 
 _TASK_ACTION_EXEC = 0
 _TASK_CREATE_OR_UPDATE = 6
 _ROOT = "\\"
+_NO_PYWIN32 = "Scheduled-task control requires pywin32 (Windows only); install pwshpy on Windows."
 # TASK_LOGON_TYPE / TASK_RUNLEVEL_TYPE / TASK_TRIGGER_TYPE2 from taskschd.h.
 _LOGON_TYPE = {
     TaskLogonType.S4U: 2,
@@ -56,12 +57,7 @@ _UID_ON_WINDOWS = "a numeric uid principal is POSIX-only; on Windows pass a SID.
 
 def _connect_scheduler() -> Any:
     """Connect to the Task Scheduler service via COM (lazy pywin32 import)."""
-    try:
-        win32com_client: Any = importlib.import_module("win32com.client")
-    except ImportError as exc:  # pragma: no cover - only on a portable (non-Windows) install
-        raise PlatformUnsupportedError(
-            "Scheduled-task control requires pywin32 (Windows only); install pwshpy on Windows."
-        ) from exc
+    win32com_client = load_com_client(unavailable=_NO_PYWIN32)
     try:
         service = win32com_client.Dispatch("Schedule.Service")
         service.Connect()

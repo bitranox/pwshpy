@@ -31,6 +31,7 @@ from typing import Any, NamedTuple
 from ...domain.errors import OperationTimeoutError, PlatformUnsupportedError
 from ...domain.records import UpdateCategory, WindowsUpdate
 from .bounded import run_bounded
+from .com_client import load_com_client
 from .marshal import com_error_text, com_hresult, is_com_error, native_error_for_hresult
 
 
@@ -131,7 +132,7 @@ def _search_updates(criteria: str, load: Callable[[str], object]) -> _Outcome:
     reference still alive at that point is released into a torn-down apartment, and pywin32
     prints "Win32 exception occurred releasing IUnknown" to stderr for each one.
     """
-    client: Any = load("win32com.client")
+    client = load_com_client(unavailable="Windows Update requires pywin32 (Windows only).", load=load)
     updates = client.Dispatch("Microsoft.Update.Session").CreateUpdateSearcher().Search(criteria).Updates
     return _Outcome(error="", updates=tuple(_to_update(updates.Item(i)) for i in range(int(updates.Count))))
 

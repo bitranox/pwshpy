@@ -6,6 +6,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: a damaged pywin32 cache index (`dicts.dat` in the `gen_py` folder, by default under
+  `%TEMP%`) no longer makes every WMI query, scheduled-task call and Windows Update search fail with
+  a bare `EOFError` or `UnpicklingError`. The file is removed, pywin32 rebuilds it, and the call goes
+  on. When that does not help, or the file cannot be written, the call raises a `NativeCallError`
+  that names the file.
+
 ## [1.23.0] - 2026-12-21
 
 ### Changed

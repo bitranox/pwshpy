@@ -19,13 +19,13 @@ Contents:
 
 from __future__ import annotations
 
-import importlib
 import logging
 from collections.abc import Iterator
 from typing import Any
 
-from ...domain.errors import ConfigurationError, PlatformUnsupportedError
+from ...domain.errors import ConfigurationError
 from ...domain.records import ScheduledTaskInfo
+from .com_client import load_com_client
 from .marshal import com_hresult, native_error, skip_or_raise, to_task_state
 from .task_readback import read_task_extras
 
@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 _TASK_ENUM_HIDDEN = 1  # include hidden tasks, like Get-ScheduledTask
 _ROOT = "\\"
+_NO_PYWIN32 = "The scheduled-tasks subsystem requires pywin32 (Windows only); install pwshpy on Windows."
 # The one status meaning "absent": GetFolder and GetTask both report a missing task, a missing
 # folder and a task in a missing folder as ERROR_FILE_NOT_FOUND (measured 2026-10-23 through
 # the COM API). Every other status is a failure to read, never an absence.
@@ -44,12 +45,7 @@ _ERROR_FILE_NOT_FOUND = 0x80070002
 
 def _connect_scheduler() -> Any:
     """Connect to the Task Scheduler service via COM (lazy pywin32 import)."""
-    try:
-        win32com_client: Any = importlib.import_module("win32com.client")
-    except ImportError as exc:  # pragma: no cover - only on a portable (non-Windows) install
-        raise PlatformUnsupportedError(
-            "The scheduled-tasks subsystem requires pywin32 (Windows only); install pwshpy on Windows."
-        ) from exc
+    win32com_client = load_com_client(unavailable=_NO_PYWIN32)
     try:
         service = win32com_client.Dispatch("Schedule.Service")
         service.Connect()

@@ -283,12 +283,10 @@ def test_iter_cim_wraps_connect_failure(monkeypatch: pytest.MonkeyPatch) -> None
         def Dispatch(progid: str) -> _Locator:  # noqa: N802 - win32com API name
             return _Locator()
 
-    real_import = cim_mod.importlib.import_module
+    def fake_client(*, unavailable: str) -> type[_Client]:
+        return _Client
 
-    def fake_import(name: str) -> Any:
-        return _Client if name == "win32com.client" else real_import(name)
-
-    monkeypatch.setattr(cim_mod.importlib, "import_module", fake_import)
+    monkeypatch.setattr(cim_mod, "load_com_client", fake_client)
     with pytest.raises(NativeCallError):
         list(iter_cim("Win32_Thing", namespace="root/nope"))
 

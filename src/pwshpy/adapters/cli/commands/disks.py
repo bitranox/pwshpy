@@ -24,12 +24,21 @@ logger = logging.getLogger(__name__)
 
 
 @click.command("get_volume", context_settings=CLICK_CONTEXT_SETTINGS)
+@option(
+    "--strict",
+    is_flag=True,
+    default=False,
+    help="Fail on a volume whose usage cannot be read, instead of skipping it with a warning.",
+)
 @option("--json", "as_json", is_flag=True, default=False, help="Emit records as a JSON array.")
 @option("--jsonl", "as_jsonl", is_flag=True, default=False, help="Stream one JSON record per line.")
 @option("--limit", "-n", "limit", type=int, default=None, help="Emit at most N filesystems.")
 @click.pass_context
-def cli_disks(ctx: click.Context, as_json: bool, as_jsonl: bool, limit: int | None) -> None:
+def cli_disks(ctx: click.Context, strict: bool, as_json: bool, as_jsonl: bool, limit: int | None) -> None:
     """List mounted filesystems and their usage as typed records (native).
+
+    A volume whose usage cannot be read is skipped with a warning; with ``--strict`` the command
+    exits 1 naming it instead.
 
     \f
     Example:
@@ -41,7 +50,7 @@ def cli_disks(ctx: click.Context, as_json: bool, as_jsonl: bool, limit: int | No
     ps = get_cli_context(ctx).services.ps
     with bind_command(ctx):
         logger.info("Listing mounted filesystems")
-        pipeline = ps.get_volume()
+        pipeline = ps.get_volume(strict=strict)
         if limit is not None:
             pipeline = pipeline.take(limit)
         emit(pipeline, fmt)

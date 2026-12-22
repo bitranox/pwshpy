@@ -24,11 +24,22 @@ from ._common import resolve_format
 @click.command("get_child_item", context_settings=CLICK_CONTEXT_SETTINGS)
 @argument("path")
 @option("--recurse", "-r", is_flag=True, default=False, help="Walk the directory tree.")
+@option(
+    "--strict",
+    is_flag=True,
+    default=False,
+    help="With --recurse: fail on a folder that cannot be listed, instead of skipping it with a warning.",
+)
 @option("--json", "as_json", is_flag=True, default=False, help="Emit records as a JSON array.")
 @option("--jsonl", "as_jsonl", is_flag=True, default=False, help="Stream one JSON record per line.")
 @click.pass_context
-def cli_get_child_item(ctx: click.Context, path: str, recurse: bool, as_json: bool, as_jsonl: bool) -> None:
+def cli_get_child_item(
+    ctx: click.Context, path: str, recurse: bool, strict: bool, as_json: bool, as_jsonl: bool
+) -> None:
     """List a directory's entries as typed records (native; like Get-ChildItem).
+
+    With ``--recurse`` a folder that cannot be listed is skipped with a warning; with ``--strict``
+    the command exits 1 naming it instead. PATH itself must always be readable.
 
     \f
     Example:
@@ -37,7 +48,7 @@ def cli_get_child_item(ctx: click.Context, path: str, recurse: bool, as_json: bo
         0
     """
     ps = get_cli_context(ctx).services.ps
-    emit(ps.get_child_item(path, recurse=recurse), resolve_format(as_json, as_jsonl))
+    emit(ps.get_child_item(path, recurse=recurse, strict=strict), resolve_format(as_json, as_jsonl))
 
 
 @click.command("get_item", context_settings=CLICK_CONTEXT_SETTINGS)

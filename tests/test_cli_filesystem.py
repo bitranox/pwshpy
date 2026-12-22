@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,7 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from pwshpy.adapters.cli.root import cli
-from pwshpy.domain.errors import NativeCallError
+from pwshpy.domain.errors import NativeAccessDeniedError, NativeCallError
 
 if TYPE_CHECKING:
     from pwshpy.composition import AppServices
@@ -70,3 +72,31 @@ def test_get_child_item_json_on_a_missing_directory_writes_no_partial_array(
     assert result.exit_code == 1
     assert isinstance(result.exception, NativeCallError)
     assert result.stdout == ""
+
+
+@pytest.mark.os_agnostic
+def test_get_child_item_recurse_on_a_missing_directory_fails(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices], tmp_path: Path
+) -> None:
+    """-r on a path that does not exist is an error, not an empty listing with exit 0."""
+    result = cli_runner.invoke(cli, ["get_child_item", str(tmp_path / "nope"), "-r"], obj=production_factory)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, NativeCallError)
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions enforced (non-root)")
+def test_get_child_item_strict_fails_on_an_unreadable_folder(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices], tmp_path: Path
+) -> None:
+    """Without --strict the rest is listed and the command succeeds; with it the command fails."""
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o000)
+    try:
+        lenient = cli_runner.invoke(cli, ["get_child_item", str(tmp_path), "-r", "--jsonl"], obj=production_factory)
+        strict = cli_runner.invoke(cli, ["get_child_item", str(tmp_path), "-r", "--strict"], obj=production_factory)
+    finally:
+        locked.chmod(0o700)
+    assert lenient.exit_code == 0, lenient.output
+    assert '"name":"locked"' in lenient.stdout.replace(" ", "")
+    assert isinstance(strict.exception, NativeAccessDeniedError)

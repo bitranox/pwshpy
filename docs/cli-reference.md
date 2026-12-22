@@ -103,7 +103,7 @@ list or mapping prints as it is.
 | `pwshpy get_net_adapter`          | network interfaces                          | psutil                                 |
 | `pwshpy get_net_ip_address`       | bound IP addresses                          | psutil                                 |
 | `pwshpy get_net_udp_endpoint`     | UDP sockets                                 | psutil                                 |
-| `pwshpy get_child_item PATH [-r]` | a directory's entries (`-r` walks the tree) | stdlib pathlib                         |
+| `pwshpy get_child_item PATH [-r]` | a directory's entries (`-r` walks the tree) | stdlib os / pathlib                    |
 | `pwshpy get_item PATH`            | one file or directory                       | stdlib pathlib                         |
 | `pwshpy test_path PATH [-q]`      | whether `PATH` exists                       | stdlib pathlib                         |
 | `pwshpy get_computer_info`        | machine summary                             | stdlib/psutil                          |
@@ -196,6 +196,12 @@ Windows the listing drops no service, so `--strict` changes nothing there: a ser
 configuration the caller may not query is still listed, with `start_type` null. Services systemd
 reports as not-found or masked (and stopped), aliases, templates and stale unit files are no services
 in either mode, and a single field that cannot be read keeps its default in both.
+
+`get_volume [--strict]` and `get_child_item PATH -r [--strict]` follow it too: a volume whose usage
+cannot be read, or a folder below PATH that cannot be listed (its own record is still listed), is
+skipped with a warning naming it, and `--strict` makes that an error. PATH itself must always be
+readable: when it does not exist or cannot be listed, the command exits 1, with or without `-r`. A
+Windows drive with no medium in it is left out of `get_volume` in both modes, without a warning.
 
 **Known folders** - `pwshpy get_known_folder FOLDER [--json]` prints one well-known folder, the path
 pwsh's `[Environment]::GetFolderPath` prints on the same machine: the Windows shell's known folder

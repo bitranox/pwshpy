@@ -764,10 +764,15 @@ for a `json_body` that cannot be written as JSON.
 
 On the native side there is no terminating-vs-non-terminating distinction and no `-ErrorAction Stop` to
 remember. `ps.cmdlet` and the wrappers over it are the exception: they return a cmdlet's
-non-terminating errors in the result's `.errors` (`.had_errors` tells), where `ps.run` raises. Two
-listings leave out what they cannot read without a message: `get_volume` (a drive) and
-`get_child_item(recurse=True)` (a folder's contents). Catch a subclass before its parent (`NativeAccessDeniedError`,
-`OperationTimeoutError`, `ResponseTooLargeError` and `ElevationDeclinedError` before `NativeCallError`):
+non-terminating errors in the result's `.errors` (`.had_errors` tells), where `ps.run` raises.
+
+Four listings skip an item they cannot read and log a WARNING naming it: `get_service` (a unit),
+`get_scheduled_task` (a folder or task), `get_volume` (a volume whose usage cannot be read) and
+`get_child_item(recurse=True)` (the contents of a folder below the path you named). Pass `strict=True`
+to raise a `NativeCallError` instead, for example when "not listed" must mean "does not exist". The
+path you name in `get_child_item` always raises when it cannot be listed.
+
+Catch a subclass before its parent (`NativeAccessDeniedError`, `OperationTimeoutError`, `ResponseTooLargeError` and `ElevationDeclinedError` before `NativeCallError`):
 
 ```python
 from pwshpy import NativeAccessDeniedError, NativeCallError, ps

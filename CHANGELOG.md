@@ -6,6 +6,22 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Added
+
+- `ps.get_child_item(..., recurse=True, strict=True)` / `pwshpy get_child_item -r --strict` and
+  `ps.get_volume(strict=True)` / `pwshpy get_volume --strict`: fail with a `NativeCallError` on a
+  folder or volume that cannot be read, instead of skipping it.
+
+### Fixed
+
+- `get_child_item` with `recurse` no longer leaves out the contents of a folder it cannot list
+  without a word: it logs a WARNING naming the folder and lists the rest.
+- `get_child_item` with `recurse` on a path that does not exist, is a file or cannot be listed raises
+  `NativeCallError` (CLI: exit code 1), as it does without `recurse`. It used to return an empty
+  listing and exit 0.
+- `get_volume` logs a WARNING naming a volume whose usage it cannot read, instead of leaving it out
+  without a word. A Windows drive with no medium in it is still left out quietly.
+
 ## [1.24.0] - 2026-12-22
 
 ### Added

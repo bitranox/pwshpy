@@ -17,16 +17,18 @@ from __future__ import annotations
 
 import errno
 import logging
+import os
 import shutil
 import stat
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from ...domain.enums import FileItemType
 from ...domain.errors import NativeAccessDeniedError, NativeCallError
 from ...domain.records import FileSystemItem
-from .marshal import native_error
+from .marshal import native_error, skip_or_raise
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +89,55 @@ def _to_item(entry: Path) -> FileSystemItem:
     )
 
 
+class _Entry(NamedTuple):
+    """One directory entry: its name, and whether a recursive listing enters it."""
+
+    name: str
+    is_folder: bool
+
+
+def _scan(directory: Path) -> list[_Entry]:
+    """Read one directory's entries; a symlink to a folder is not one to enter (it could loop).
+
+    Read to the end before returning, so no handle stays open while the caller works on the
+    items: on Windows an open one blocks removing the folder.
+
+    Raises:
+        OSError: The directory cannot be listed.
+    """
+    with os.scandir(directory) as entries:
+        return [_Entry(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+
+
+def _to_items(directory: Path, entries: list[_Entry]) -> Iterator[FileSystemItem]:
+    """Marshal one directory's entries, in the order the OS returned them."""
+    for entry in entries:
+        yield _to_item(directory / entry.name)
+
+
+def _walk_below(root: Path, entries: list[_Entry], *, strict: bool) -> Iterator[FileSystemItem]:
+    """Yield everything below ``root``'s own ``entries``, one folder at a time.
+
+    Not ``Path.rglob``: it leaves out a folder it cannot list without a word, so the caller
+    reads a partial listing as a complete one.  Only the folders still to visit are held.
+    """
+    pending = _folders(root, entries)
+    while pending:
+        folder = pending.pop()
+        try:
+            found = _scan(folder)
+        except OSError as exc:
+            skip_or_raise(f"cannot list {str(folder)!r}", exc, strict=strict, log=logger)
+            continue
+        yield from _to_items(folder, found)
+        pending.extend(_folders(folder, found))
+
+
+def _folders(directory: Path, entries: list[_Entry]) -> list[Path]:
+    """The folders among ``entries``, last first: the walk pops from the end."""
+    return [directory / entry.name for entry in reversed(entries) if entry.is_folder]
+
+
 class NativeFileSystem:
     """File/directory operations as typed records (native, portable).
 
@@ -96,20 +147,20 @@ class NativeFileSystem:
         True
     """
 
-    def get_child_item(self, path: str, *, recurse: bool = False) -> Iterator[FileSystemItem]:
-        """List a directory's entries as records (like Get-ChildItem); ``recurse`` walks the tree."""
+    def get_child_item(self, path: str, *, recurse: bool = False, strict: bool = False) -> Iterator[FileSystemItem]:
+        """List a directory's entries as records (like Get-ChildItem); ``recurse`` walks the tree.
+
+        A folder below ``path`` that cannot be listed is skipped with a WARNING, or raises under
+        ``strict``.  ``path`` itself always raises: skipping it would answer "empty folder".
+        """
         root = Path(path)
         try:
-            entries = root.rglob("*") if recurse else root.iterdir()
+            entries = _scan(root)
         except OSError as exc:
             raise native_error(f"cannot list {path!r}: {exc}", exc) from exc
-        try:
-            for entry in entries:
-                yield _to_item(entry)
-        except NativeCallError:
-            raise  # _to_item already typed it; a denied stat is a PermissionError too, never re-wrap
-        except OSError as exc:
-            raise native_error(f"error while listing {path!r}: {exc}", exc) from exc
+        yield from _to_items(root, entries)
+        if recurse:
+            yield from _walk_below(root, entries, strict=strict)
 
     def get_item(self, path: str) -> FileSystemItem:
         """Return one file/directory as a record (like Get-Item)."""

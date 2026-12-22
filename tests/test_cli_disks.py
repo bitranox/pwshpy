@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+import psutil  # pyright: ignore[reportMissingTypeStubs]
 import pytest
 from click.testing import CliRunner, Result
 
 from pwshpy.adapters import cli as cli_mod
+from pwshpy.domain.errors import NativeCallError
 
 if TYPE_CHECKING:
     from pwshpy.composition import AppServices
@@ -60,3 +63,19 @@ def test_disks_json_and_jsonl_are_mutually_exclusive(
     result = _invoke(cli_runner, production_factory, ["--json", "--jsonl"])
     assert result.exit_code == 2
     assert "mutually exclusive" in result.output
+
+
+@pytest.mark.os_agnostic
+def test_disks_strict_fails_on_a_volume_whose_usage_cannot_be_read(
+    cli_runner: CliRunner, production_factory: Callable[[], AppServices], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --strict the volumes are skipped and the command succeeds; with it it fails."""
+
+    def refuse(path: str) -> None:
+        raise PermissionError(errno.EACCES, "denied")
+
+    monkeypatch.setattr(psutil, "disk_usage", refuse)
+    lenient = _invoke(cli_runner, production_factory, ["--jsonl"])
+    strict = _invoke(cli_runner, production_factory, ["--strict"])
+    assert lenient.exit_code == 0, lenient.output
+    assert isinstance(strict.exception, NativeCallError)

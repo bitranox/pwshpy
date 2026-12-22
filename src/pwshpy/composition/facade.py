@@ -598,21 +598,29 @@ class Ps:
         """
         return Pipeline(self._net_udp_endpoint_source())
 
-    def get_volume(self) -> Pipeline[DiskUsage]:
+    def get_volume(self, *, strict: bool = False) -> Pipeline[DiskUsage]:
         """Return a lazy pipeline over the mounted filesystems (native).
 
-        A partition whose usage cannot be read (an empty removable drive, a permission error)
-        is skipped rather than ending the listing.
+        A Windows drive with no medium in it (an empty card reader) is left out in both modes.
+
+        Args:
+            strict: What happens to a volume whose usage cannot be read (a permission error, a
+                dead network mount). False (default) skips it and logs a WARNING naming it. True
+                raises :class:`NativeCallError` instead, when iteration reaches the volume.
 
         Returns:
             A lazy :class:`~pwshpy.domain.pipeline.Pipeline` of :class:`DiskUsage` records.
+
+        Raises:
+            NativeCallError: With ``strict``, a volume's usage cannot be read (raised on
+                iteration; a :class:`NativeAccessDeniedError` when access is denied).
 
         Example:
             >>> from pwshpy.domain.pipeline import Pipeline
             >>> isinstance(build_ps().get_volume(), Pipeline)
             True
         """
-        return Pipeline(self._disk_source())
+        return Pipeline(self._disk_source(strict=strict))
 
     def get_uptime(self) -> SystemUptime:
         """Return the system boot time and elapsed uptime (native).
@@ -2246,21 +2254,26 @@ class Ps:
         """
         return self._record_writer(path, records, jsonl=jsonl)
 
-    def get_child_item(self, path: str, *, recurse: bool = False) -> Pipeline[FileSystemItem]:
+    def get_child_item(self, path: str, *, recurse: bool = False, strict: bool = False) -> Pipeline[FileSystemItem]:
         """List a directory's entries as typed records (native, portable; like Get-ChildItem).
 
-        ``recurse`` walks the whole tree, lazily.
+        ``recurse`` walks the whole tree, lazily. A symlink to a folder is listed, not entered.
 
         Args:
             path: The directory to list.
             recurse: Walk every level below ``path``; False (default) lists its entries only.
+            strict: What happens to a folder below ``path`` that cannot be listed while
+                recursing. False (default) lists the folder itself, skips its contents and logs
+                a WARNING naming it. True raises :class:`NativeCallError` instead: use it when
+                "not listed" must mean "does not exist". Without ``recurse`` it changes nothing.
 
         Returns:
             A lazy :class:`~pwshpy.domain.pipeline.Pipeline` of :class:`FileSystemItem` records
             (``size`` None for a directory).
 
         Raises:
-            NativeCallError: The directory or an entry cannot be read (raised on iteration; a
+            NativeCallError: ``path`` cannot be listed, an entry cannot be read, or (with
+                ``strict``) a folder below ``path`` cannot be listed (raised on iteration; a
                 :class:`NativeAccessDeniedError` when access is denied).
 
         Example:
@@ -2268,7 +2281,7 @@ class Ps:
             >>> isinstance(build_ps().get_child_item("."), Pipeline)
             True
         """
-        return Pipeline(self._file_system.get_child_item(path, recurse=recurse))
+        return Pipeline(self._file_system.get_child_item(path, recurse=recurse, strict=strict))
 
     def get_item(self, path: str) -> FileSystemItem:
         """Return one file/directory as a typed record (native, portable; like Get-Item).

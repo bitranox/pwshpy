@@ -101,9 +101,13 @@ class NetUdpEndpointSource(Protocol):
 
 
 class DiskSource(Protocol):
-    """Enumerate mounted filesystems as typed :class:`DiskUsage` records (native)."""
+    """Enumerate mounted filesystems as typed :class:`DiskUsage` records (native).
 
-    def __call__(self) -> Iterator[DiskUsage]: ...
+    ``strict`` decides what happens to a volume whose usage cannot be read: False skips it with
+    a logged WARNING, True raises :class:`~pwshpy.domain.errors.NativeCallError` naming it.
+    """
+
+    def __call__(self, *, strict: bool = False) -> Iterator[DiskUsage]: ...
 
 
 class UptimeSource(Protocol):
@@ -161,9 +165,14 @@ class CredentialStore(Protocol):
 
 
 class FileSystem(Protocol):
-    """File/directory operations as typed records (native, portable; read + **mutating**)."""
+    """File/directory operations as typed records (native, portable; read + **mutating**).
 
-    def get_child_item(self, path: str, *, recurse: bool = ...) -> Iterator[FileSystemItem]: ...
+    ``get_child_item``'s ``strict`` decides what happens to a folder below ``path`` that cannot
+    be listed: False skips it with a logged WARNING, True raises
+    :class:`~pwshpy.domain.errors.NativeCallError` naming it. ``path`` itself always raises.
+    """
+
+    def get_child_item(self, path: str, *, recurse: bool = ..., strict: bool = ...) -> Iterator[FileSystemItem]: ...
     def get_item(self, path: str) -> FileSystemItem: ...
     def get_content(self, path: str, *, encoding: str = ...) -> str: ...
     def get_content_lines(self, path: str, *, encoding: str = ...) -> Iterator[str]: ...

@@ -179,7 +179,9 @@ def _fake_net_udp_endpoints() -> Iterator[NetConnection]:
     yield NetConnection(protocol=TransportProtocol.UDP, local_address="127.0.0.1", local_port=53)
 
 
-def _fake_disks() -> Iterator[DiskUsage]:
+def _fake_disks(*, strict: bool = False) -> Iterator[DiskUsage]:
+    if strict:
+        raise NativeCallError("strict reached the disk source")
     yield from ()
 
 
@@ -357,8 +359,8 @@ class _FakeFileSystem:
     def _item(self, path: str, *, is_dir: bool = False) -> FileSystemItem:
         return FileSystemItem(path=path, name=path.rsplit("/", 1)[-1], is_directory=is_dir, size=1)
 
-    def get_child_item(self, path: str, *, recurse: bool = False) -> Iterator[FileSystemItem]:
-        self.calls.append(("get_child_item", path, str(recurse)))
+    def get_child_item(self, path: str, *, recurse: bool = False, strict: bool = False) -> Iterator[FileSystemItem]:
+        self.calls.append(("get_child_item", path, str(recurse), str(strict)))
         yield self._item(f"{path}/a.txt")
 
     def get_item(self, path: str) -> FileSystemItem:
@@ -806,6 +808,8 @@ def test_injected_system_sources_feed_the_facade(injected: _InjectedPs) -> None:
     assert facade.get_process().select(lambda p: p.pid).to_list() == [1, 2]
     assert facade.get_net_tcp_connection().to_list() == []
     assert facade.get_volume().to_list() == []
+    with pytest.raises(NativeCallError, match="strict reached"):
+        facade.get_volume(strict=True).to_list()
     assert facade.get_uptime().uptime_seconds == 42.0
     assert facade.resolve_dns_name("host").to_list() == []
     assert facade.test_connection("h", port=22).reachable is True
@@ -1255,7 +1259,7 @@ def test_injected_file_system_adapter(injected: _InjectedPs) -> None:
     """File-system verbs reach the injected file system with their options, in call order."""
     facade = injected.facade
     fake_file_system = injected.file_system
-    assert facade.get_child_item("/d", recurse=True).select(lambda f: f.name).to_list() == ["a.txt"]
+    assert facade.get_child_item("/d", recurse=True, strict=True).select(lambda f: f.name).to_list() == ["a.txt"]
     assert facade.get_item("/d/x").name == "x"
     assert facade.get_content("/d/x") == "hello"
     assert facade.get_content_lines("/d/x").to_list() == ["l1\n", "l2\n"]
@@ -1265,7 +1269,7 @@ def test_injected_file_system_adapter(injected: _InjectedPs) -> None:
     facade.move_item("/a", "/b")
     facade.remove_item("/a", recurse=True)
     assert fake_file_system.calls == [
-        ("get_child_item", "/d", "True"),
+        ("get_child_item", "/d", "True", "True"),
         ("get_item", "/d/x"),
         ("get_content", "/d/x", "utf-8"),
         ("get_content_lines", "/d/x", "utf-8"),

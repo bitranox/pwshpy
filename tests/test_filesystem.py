@@ -6,6 +6,7 @@ verified on every OS without mocking.
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -149,6 +150,103 @@ def test_a_denied_entry_stat_is_raised_as_is_not_as_a_listing_error(tmp_path: Pa
         locked.chmod(0o700)
     assert isinstance(caught.value.__cause__, PermissionError)
     assert not isinstance(caught.value.__cause__, NativeCallError)
+
+
+def _tree_with_a_locked_folder(tmp_path: Path) -> tuple[Path, Path]:
+    """A tree of two sibling folders, one at mode 000: its contents cannot be listed."""
+    root = tmp_path / "root"
+    for name in ("locked", "open"):
+        (root / name).mkdir(parents=True)
+        (root / name / f"in_{name}.txt").write_text("x", encoding="utf-8")
+    (root / "locked").chmod(0o000)
+    return root, root / "locked"
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(not _POSIX_NON_ROOT, reason="needs POSIX read permission enforced (non-root)")
+def test_recurse_skips_an_unreadable_folder_with_one_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The folder itself and everything readable is listed; the log names what was left out."""
+    root, locked = _tree_with_a_locked_folder(tmp_path)
+    try:
+        with caplog.at_level(logging.WARNING):
+            names = {item.name for item in NativeFileSystem().get_child_item(str(root), recurse=True)}
+    finally:
+        locked.chmod(0o700)
+    assert names == {"locked", "open", "in_open.txt"}
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert repr(str(locked)) in warnings[0]
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(not _POSIX_NON_ROOT, reason="needs POSIX read permission enforced (non-root)")
+def test_strict_recurse_raises_on_an_unreadable_folder(tmp_path: Path) -> None:
+    """Under strict the unreadable folder ends the listing with the typed error naming it."""
+    root, locked = _tree_with_a_locked_folder(tmp_path)
+    try:
+        with pytest.raises(NativeAccessDeniedError) as caught:
+            list(NativeFileSystem().get_child_item(str(root), recurse=True, strict=True))
+    finally:
+        locked.chmod(0o700)
+    assert repr(str(locked)) in str(caught.value)
+
+
+@pytest.mark.os_posix
+@pytest.mark.skipif(not _POSIX_NON_ROOT, reason="needs POSIX read permission enforced (non-root)")
+def test_recurse_from_an_unreadable_folder_raises(tmp_path: Path) -> None:
+    """The folder that was asked for is never skipped: an empty answer would read as an empty folder."""
+    _, locked = _tree_with_a_locked_folder(tmp_path)
+    try:
+        with pytest.raises(NativeAccessDeniedError):
+            list(NativeFileSystem().get_child_item(str(locked), recurse=True))
+    finally:
+        locked.chmod(0o700)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("recurse", [False, True])
+def test_listing_a_missing_folder_or_a_file_raises(tmp_path: Path, recurse: bool) -> None:
+    """With and without recurse a path that is no folder is an error, not an empty listing."""
+    (tmp_path / "f.txt").write_text("x", encoding="utf-8")
+    for name in ("nope", "f.txt"):
+        with pytest.raises(NativeCallError, match="cannot list"):
+            list(NativeFileSystem().get_child_item(str(tmp_path / name), recurse=recurse))
+
+
+@pytest.mark.os_agnostic
+def test_recurse_lists_every_entry_once_folder_before_contents(tmp_path: Path) -> None:
+    """Hidden and nested entries are listed, and a folder always comes before what it holds."""
+    for folder in ("a/x/deep", ".hidden", "b"):
+        (tmp_path / folder).mkdir(parents=True)
+    for file in ("top.txt", ".hidden/h", "a/f", "a/x/g"):
+        (tmp_path / file).write_text("x", encoding="utf-8")
+    listed = [
+        Path(item.path).relative_to(tmp_path).as_posix()
+        for item in NativeFileSystem().get_child_item(str(tmp_path), recurse=True)
+    ]
+    assert sorted(listed) == sorted(["a", "a/x", "a/x/deep", "a/x/g", "a/f", ".hidden", ".hidden/h", "b", "top.txt"])
+    seen = {"."}
+    for path in listed:
+        assert Path(path).parent.as_posix() in seen
+        seen.add(path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating a symlink needs a privilege on Windows")
+def test_recurse_lists_a_folder_symlink_but_does_not_enter_it(tmp_path: Path) -> None:
+    """A link back to the tree's own root is one entry, not an endless walk."""
+    (tmp_path / "loop").symlink_to(tmp_path, target_is_directory=True)
+    items = list(NativeFileSystem().get_child_item(str(tmp_path), recurse=True))
+    assert [item.name for item in items] == ["loop"]
+
+
+@pytest.mark.os_agnostic
+def test_recurse_from_the_current_folder_gives_relative_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``.`` is not carried into the record paths."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "f").write_text("x", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    paths = {item.path for item in NativeFileSystem().get_child_item(".", recurse=True)}
+    assert paths == {"sub", str(Path("sub", "f"))}
 
 
 def _locked_child(tmp_path: Path) -> tuple[Path, Path]:

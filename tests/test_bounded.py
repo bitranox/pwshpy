@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from bounded_targets import boom, die, echo, hang, run_bounded_and_report
+from bounded_targets import HANG_LIMIT_SECONDS, boom, die, echo, hang, run_bounded_and_report
 
 from pwshpy.adapters.native.bounded import run_bounded
 from pwshpy.domain.errors import NativeCallError, OperationTimeoutError
@@ -27,13 +27,13 @@ from pwshpy.domain.errors import NativeCallError, OperationTimeoutError
 
 @pytest.mark.os_agnostic
 def test_returns_the_child_result() -> None:
-    assert run_bounded(echo, ({"a": [1, 2]},), timeout=30) == {"a": [1, 2]}
+    assert run_bounded(echo, ({"a": [1, 2]},), timeout=HANG_LIMIT_SECONDS) == {"a": [1, 2]}
 
 
 @pytest.mark.os_agnostic
 def test_a_result_shaped_like_a_failure_message_comes_back_as_data() -> None:
     """The child tags its message outside the payload, so a result that reads like an error is not one."""
-    assert run_bounded(echo, (("error", "kaputt"),), timeout=30) == ("error", "kaputt")
+    assert run_bounded(echo, (("error", "kaputt"),), timeout=HANG_LIMIT_SECONDS) == ("error", "kaputt")
 
 
 @pytest.mark.os_agnostic
@@ -56,7 +56,7 @@ def test_a_timed_out_child_is_not_left_running() -> None:
 @pytest.mark.os_agnostic
 def test_a_child_exception_becomes_native_call_error() -> None:
     with pytest.raises(NativeCallError, match="kaputt") as caught:
-        run_bounded(boom, ("kaputt",), timeout=30)
+        run_bounded(boom, ("kaputt",), timeout=HANG_LIMIT_SECONDS)
     assert not isinstance(caught.value, OperationTimeoutError)
 
 
@@ -105,7 +105,7 @@ def test_a_child_that_cannot_be_started_becomes_native_call_error() -> None:
     before = set(multiprocessing.active_children())
     started = time.monotonic()
     with pytest.raises(NativeCallError) as caught:
-        run_bounded(echo, (1,), timeout=30)
+        run_bounded(echo, (1,), timeout=HANG_LIMIT_SECONDS)
     assert time.monotonic() - started < 20  # reported at once, not after the 30 s timeout
     assert not isinstance(caught.value, OperationTimeoutError)
     expected = _START_FAILED if sys.platform == "win32" else f"{_START_FAILED}|{_EXITED_WITH_CODE}"

@@ -192,6 +192,9 @@ def test_empty_argv_raises() -> None:
 # --- [52] wait_tree: wait for every process the started program spawned -------------------------
 
 _GRANDCHILD_SECONDS = 3.0
+#: For a test whose program must return while the grandchild still runs: long enough that a slow start
+#: of the program on a loaded host is not taken for waiting.
+_OUTLIVING_SECONDS = 15.0
 _ON_MACOS = sys.platform == "darwin"
 _MACOS_GAP = "macOS has no subreaper: a setsid/daemonized grandchild leaves the process group (documented gap)"
 
@@ -229,9 +232,9 @@ def test_wait_tree_waits_for_a_daemonized_grandchild(tmp_path: Path) -> None:
 def test_wait_tree_on_macos_does_not_cover_a_daemonized_grandchild(tmp_path: Path) -> None:
     """The documented macOS gap: a setsid grandchild leaves the process group and is not waited for."""
     base = tmp_path / "daemon"
-    result, elapsed = _timed_exec(parent_argv("daemon", base, _GRANDCHILD_SECONDS), wait_tree=True)
+    result, elapsed = _timed_exec(parent_argv("daemon", base, _OUTLIVING_SECONDS), wait_tree=True)
     assert result.exit_code == 0
-    assert elapsed < _GRANDCHILD_SECONDS
+    assert elapsed < _OUTLIVING_SECONDS
     assert not finished(base)
 
 
@@ -239,9 +242,9 @@ def test_wait_tree_on_macos_does_not_cover_a_daemonized_grandchild(tmp_path: Pat
 def test_without_wait_tree_returns_before_the_grandchild(tmp_path: Path) -> None:
     """The default (wait_tree=False) keeps today's behaviour: only the started program is waited for."""
     base = tmp_path / "default"
-    result, elapsed = _timed_exec(parent_argv("background", base, _GRANDCHILD_SECONDS))
+    result, elapsed = _timed_exec(parent_argv("background", base, _OUTLIVING_SECONDS))
     assert result.exit_code == 0
-    assert elapsed < _GRANDCHILD_SECONDS
+    assert elapsed < _OUTLIVING_SECONDS
     assert not finished(base)
 
 

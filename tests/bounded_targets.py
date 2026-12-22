@@ -10,6 +10,10 @@ import com_fakes
 
 from pwshpy.adapters.native.bounded import run_bounded
 
+#: Ends a spawn child that hangs. Not a claim about speed: a child imports the package afresh, which takes
+#: seconds on an idle host and far longer on a test host shared by several suites.
+HANG_LIMIT_SECONDS = 120
+
 
 class _Sender(Protocol):
     """The write end of a Pipe: a Connection on POSIX and a PipeConnection on Windows."""
@@ -39,7 +43,7 @@ def die(code: int) -> None:
 def run_bounded_and_report(conn: _Sender) -> None:
     """Call run_bounded here and send back what it raised (or None), for a daemonic worker test."""
     try:
-        run_bounded(echo, (1,), timeout=30)
+        run_bounded(echo, (1,), timeout=HANG_LIMIT_SECONDS)
         conn.send(None)
     # BaseException: an AssertionError (the unwrapped failure) must reach the parent as data too.
     except BaseException as exc:

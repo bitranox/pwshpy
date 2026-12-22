@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from bounded_targets import echo, load_access_denied_wu
+from bounded_targets import HANG_LIMIT_SECONDS, echo, load_access_denied_wu
 from com_fakes import codeless_com_error, com_error, dispatch_error, error, signed
 
 from pwshpy.adapters.native import windows_update
@@ -165,7 +165,7 @@ def test_category_details_serialise_as_nested_objects() -> None:
 def test_an_outcome_of_records_crosses_a_real_spawn_pipe_unchanged() -> None:
     """The child's outcome must pickle by name both ways; a real spawn child echoes it back."""
     outcome = _Outcome(error="", updates=(_to_update(_fake_update()),))
-    returned = run_bounded(echo, (outcome,), timeout=30)
+    returned = run_bounded(echo, (outcome,), timeout=HANG_LIMIT_SECONDS)
     assert type(returned) is _Outcome
     assert returned == outcome
     assert type(returned.updates[0]) is WindowsUpdate
@@ -297,7 +297,7 @@ def test_child_lets_a_non_pywin32_failure_propagate(failure: BaseException) -> N
 @pytest.mark.os_agnostic
 def test_child_takes_its_loader_through_a_real_spawn_pipe() -> None:
     """The ``load`` seam pickles by name into a spawn child, as run_bounded hands it over."""
-    outcome = run_bounded(_windows_update_search, ("IsInstalled=0", load_access_denied_wu), timeout=30)
+    outcome = run_bounded(_windows_update_search, ("IsInstalled=0", load_access_denied_wu), timeout=HANG_LIMIT_SECONDS)
     assert outcome == _Outcome(
         error="Windows Update search failed: HRESULT 0x80070005 (Access is denied.)", updates=(), hresult=E_ACCESSDENIED
     )
@@ -306,7 +306,7 @@ def test_child_takes_its_loader_through_a_real_spawn_pipe() -> None:
 @pytest.mark.os_agnostic
 def test_an_access_denied_search_through_a_real_spawn_pipe_raises_the_typed_error() -> None:
     """The HRESULT survives the pickle, so the parent raises the typed error, not a bare NativeCallError."""
-    outcome = run_bounded(_windows_update_search, ("IsInstalled=0", load_access_denied_wu), timeout=30)
+    outcome = run_bounded(_windows_update_search, ("IsInstalled=0", load_access_denied_wu), timeout=HANG_LIMIT_SECONDS)
     with pytest.raises(NativeAccessDeniedError) as info:
         _updates_or_raise(outcome)
     assert info.value.hresult == E_ACCESSDENIED

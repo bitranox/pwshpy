@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-12-22
+
 ### Added
 
 - Packed runners: `-PwshPyVerbose` / `--pwshpy-verbose` names each `PATH` directory an elevated run

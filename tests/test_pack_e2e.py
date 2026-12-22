@@ -1819,9 +1819,11 @@ def test_the_elevated_relay_spins_on_a_quiet_terminal_and_erases_the_spinner(tmp
     )
     after_first = text[text.index("first-line") :]
     assert any(frame in after_first for frame in _SPINNER_FRAMES), text
-    second = after_first.index("second-line")
-    assert after_first[:second].endswith("\r \r"), text
-    assert "child-stderr" in after_first[second:], text
+    # Two streams, polled one after the other: a write between the two reads shows stderr first.
+    assert "second-line" in after_first, text
+    assert "child-stderr" in after_first, text
+    next_text = min(after_first.index("second-line"), after_first.index("child-stderr"))
+    assert after_first[:next_text].endswith("\r \r"), text
 
 
 @pytest.mark.os_posix
@@ -1838,8 +1840,11 @@ def test_the_elevated_relay_never_spins_over_a_line_the_child_left_open(tmp_path
     text = _run_on_a_terminal(
         [_PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness), "plain"], env, go, first_marker=b"half a line"
     )
-    assert "half a linesecond-line" in text, text
     after_open_line = text[text.index("half a line") :]
+    # Two streams, polled one after the other: a write between the two reads shows stderr first.
+    assert after_open_line.startswith(("half a linesecond-line", "half a linechild-stderr")), text
+    assert "second-line" in after_open_line, text
+    assert "child-stderr" in after_open_line, text
     assert not any(frame in after_open_line for frame in _SPINNER_FRAMES), text
 
 
@@ -3658,7 +3663,9 @@ def test_a_posix_root_run_never_runs_a_git_planted_on_path(tmp_path: Path, eleva
     source = f'# /// script\n# dependencies = ["{_git_requirement(tmp_path)}"]\n# ///\nprint("ran")\n'
     runner, head = _python_runner(tmp_path, elevated=elevated, source=source)
     environment = {**interpreter_probe_env(tmp_path, managed=managed), "UV_OFFLINE": "1"}
-    result = _run_with_path(tmp_path, runner, "-PwshPyVerbose", path_first=[planted, *head], env=environment, cwd=_clean_cwd(tmp_path))
+    result = _run_with_path(
+        tmp_path, runner, "-PwshPyVerbose", path_first=[planted, *head], env=environment, cwd=_clean_cwd(tmp_path)
+    )
     caches = (default_uv_cache_dir(tmp_path), tmp_path / "uv-cache")
     assert any(fetched_git_source(cache) for cache in caches), "uv fetched no git source: " + result.stderr
     assert marker.exists() is planted_runs, result.stdout + result.stderr

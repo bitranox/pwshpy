@@ -2193,8 +2193,8 @@ requires-dist = [
     { name = "textual", marker = "extra == 'dev'", specifier = ">=8.2.8" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=7.0.0" },
     { name = "types-defusedxml", marker = "extra == 'dev'", specifier = ">=0.7.0.20260504" },
-    { name = "urllib3", marker = "extra == 'dev'", specifier = ">=2.8.0" },
-    { name = "virtualenv", marker = "extra == 'dev'", specifier = ">=21.18.0" },
+    { name = "urllib3", marker = "extra == 'dev'", specifier = ">=2.8.1" },
+    { name = "virtualenv", marker = "extra == 'dev'", specifier = ">=21.18.1" },
     { name = "wheel", marker = "extra == 'dev'", specifier = ">=0.48.0" },
     { name = "wmi", marker = "sys_platform == 'win32'", specifier = ">=1.5.1" },
 ]

@@ -8,13 +8,18 @@ for all representable strings, not just hand-picked examples.
 from __future__ import annotations
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from pwshpy.adapters.config.overrides import (
     coerce_value,
     parse_override,
 )
+
+# These tests check results, not speed: a loaded host stalls a single draw for seconds, which the
+# default deadline and the too_slow check report as a failure.
+settings.register_profile("untimed", deadline=None, suppress_health_check=[HealthCheck.too_slow])
+settings.load_profile("untimed")
 
 # ======================== coerce_value property tests ========================
 

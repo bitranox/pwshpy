@@ -85,7 +85,7 @@ def finished(base: Path) -> bool:
     return Path(f"{base}.done").exists()
 
 
-def wait_for_beats(base: Path, *, deadline_s: float = 20.0) -> None:
+def wait_for_beats(base: Path, *, deadline_s: float = 120.0) -> None:
     """Block until the grandchild has written its first heartbeat (it is running)."""
     end = time.monotonic() + deadline_s
     while beats(base) == 0:

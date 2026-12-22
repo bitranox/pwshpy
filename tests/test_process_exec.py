@@ -20,7 +20,7 @@ from typing import Any
 
 import psutil
 import pytest
-from process_tree_programs import finished, is_stopped, parent_argv, wait_for_beats
+from process_tree_programs import beats, finished, is_stopped, parent_argv, wait_for_beats
 
 from pwshpy.adapters.native import _tree_reaper, child_env
 from pwshpy.adapters.native.marshal import native_error
@@ -195,6 +195,8 @@ _GRANDCHILD_SECONDS = 3.0
 #: For a test whose program must return while the grandchild still runs: long enough that a slow start
 #: of the program on a loaded host is not taken for waiting.
 _OUTLIVING_SECONDS = 15.0
+#: The timeouts tried in turn until the grandchild was running when its tree was killed.
+_KILL_TIMEOUTS = (3.0, 15.0, 45.0)
 _ON_MACOS = sys.platform == "darwin"
 _MACOS_GAP = "macOS has no subreaper: a setsid/daemonized grandchild leaves the process group (documented gap)"
 
@@ -249,16 +251,22 @@ def test_without_wait_tree_returns_before_the_grandchild(tmp_path: Path) -> None
 
 
 def _assert_timeout_kills_the_tree(tmp_path: Path, mode: str) -> None:
-    base = tmp_path / mode
-    started = time.monotonic()
-    with pytest.raises(OperationTimeoutError) as caught:
-        run_process(parent_argv(mode, base, 60.0), wait_tree=True, timeout=3.0)
-    elapsed = time.monotonic() - started
-    assert caught.value.timeout == 3.0
-    assert elapsed < 20.0  # the 60 s grandchild was not waited out
-    wait_for_beats(base)  # it really ran, so a quiet heartbeat below means it was killed
-    assert is_stopped(base), "the grandchild kept running after the timeout"
-    assert not finished(base)
+    # A grandchild killed before its first beat proves nothing about the kill, so a loaded host gets
+    # another try with a longer timeout; a tree the kill missed would still beat and fail below.
+    for timeout in _KILL_TIMEOUTS:
+        base = tmp_path / f"{mode}-{timeout:g}"
+        lifetime = timeout + 60.0
+        started = time.monotonic()
+        with pytest.raises(OperationTimeoutError) as caught:
+            run_process(parent_argv(mode, base, lifetime), wait_tree=True, timeout=timeout)
+        elapsed = time.monotonic() - started
+        assert caught.value.timeout == timeout
+        assert elapsed < lifetime  # the grandchild was not waited out
+        assert is_stopped(base), "the grandchild kept running after the timeout"
+        assert not finished(base)
+        if beats(base):
+            return
+    pytest.fail(f"the grandchild never started within {_KILL_TIMEOUTS[-1]:g} s")
 
 
 @pytest.mark.os_agnostic

@@ -87,7 +87,7 @@ def run_bounded(target: Callable[..., Any], args: tuple[Any, ...], *, timeout: f
             start children.
 
     Example:
-        >>> run_bounded(abs, (-3,), timeout=30)
+        >>> run_bounded(abs, (-3,), timeout=120)
         3
     """
     name = getattr(target, "__name__", "call")

@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.23.1] - 2026-12-22
+
 ### Fixed
 
 - Windows: a damaged pywin32 cache index (`dicts.dat` in the `gen_py` folder, by default under

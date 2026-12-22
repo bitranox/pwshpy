@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.25.0] - 2026-12-22
+
 ### Added
 
 - `ps.get_child_item(..., recurse=True, strict=True)` / `pwshpy get_child_item -r --strict` and

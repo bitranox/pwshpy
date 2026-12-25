@@ -39,7 +39,7 @@ if len(sys.argv) > 3:
 """
 
 PARENT = f"""
-import os, subprocess, sys
+import os, subprocess, sys, time
 mode, base, seconds = sys.argv[1], sys.argv[2], sys.argv[3]
 argv = [sys.executable, '-c', {GRANDCHILD!r}, base, seconds]
 null = subprocess.DEVNULL

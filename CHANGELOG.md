@@ -6,6 +6,10 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Changed
+
+- Runtime floor raised: `lib_registry>=3.6.0` (Windows only).
+
 ### Docs
 
 - The `using-pwsh` skill (plugin 1.25.1): `pwshpy pack --elevate`, the argument limit under Windows

@@ -11,6 +11,7 @@
 [![codecov](https://codecov.io/gh/bitranox/pwshpy/graph/badge.svg?token=9HF64oKYEp)](https://codecov.io/gh/bitranox/pwshpy)
 [![Maintainability](https://qlty.sh/badges/041ba2c1-37d6-40bb-85a0-ec5a8a0aca0c/maintainability.svg)](https://qlty.sh/gh/bitranox/projects/pwshpy)
 [![security: bandit](https://img.shields.io/badge/security-bandit-yellow.svg)](https://github.com/PyCQA/bandit)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue.svg)](https://deepwiki.com/bitranox/pwshpy)
 
 ## I hate PowerShell.
 
@@ -352,6 +353,10 @@ Read it like a short book:
 Reference: [Installation](INSTALL.md) | [Configuration](CONFIG.md) | [Security](SECURITY.md) |
 [Development](DEVELOPMENT.md) | [Contributing](CONTRIBUTING.md) | [Changelog](CHANGELOG.md) |
 [License](LICENSE) | [AI stance](ai-stance.md) | [AI transparency](ai-transparency.md)
+
+Explore the code: [architecture diagram](https://gitdiagram.com/bitranox/pwshpy) (GitDiagram),
+[ask questions about it](https://deepwiki.com/bitranox/pwshpy) (DeepWiki). Both are made by AI of third
+parties and may contain errors.
 
 ---
 

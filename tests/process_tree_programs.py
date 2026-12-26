@@ -1,4 +1,4 @@
-"""Child programs for the ``wait_tree`` tests: a parent that starts a grandchild, then exits.
+"""Child programs for the ``wait_tree`` tests: a parent that starts a grandchild.
 
 The grandchild leaves evidence on disk instead of being looked up by pid: ``<base>.beat``
 grows by one byte every 50 ms while it runs (a monotone counter, so a stopped growth
@@ -11,8 +11,10 @@ The parent starts it in one of four shapes, chosen by the first argument:
   POSIX, ``DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`` on Windows.
 * ``inherit`` - an ordinary child that keeps the parent's stdout and prints one line
   when it finishes.
+* ``held`` - an ordinary child while the parent stays alive for the same duration.
 
-The parent prints ``parent done`` and exits with ``$PARENT_EXIT`` (default 0).
+Unless ``held`` is selected, the parent prints ``parent done`` and exits with
+``$PARENT_EXIT`` (default 0).
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ if len(sys.argv) > 3:
 """
 
 PARENT = f"""
-import os, subprocess, sys
+import os, subprocess, sys, time
 mode, base, seconds = sys.argv[1], sys.argv[2], sys.argv[3]
 argv = [sys.executable, '-c', {GRANDCHILD!r}, base, seconds]
 null = subprocess.DEVNULL
@@ -55,6 +57,9 @@ elif mode == 'daemon':
     subprocess.Popen(argv, creationflags=0x00000008 | 0x00000200, stdin=null, stdout=null, stderr=null)
 elif mode == 'inherit':
     subprocess.Popen(argv + ['say'], close_fds=False)
+elif mode == 'held':
+    subprocess.Popen(argv, stdin=null, stdout=null, stderr=null)
+    time.sleep(float(seconds))
 else:
     subprocess.Popen(argv, stdin=null, stdout=null, stderr=null)
 print('parent done', flush=True)

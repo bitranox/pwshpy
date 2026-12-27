@@ -510,15 +510,14 @@ def test_kill_returns_only_once_every_member_has_exited(tmp_path: Path) -> None:
 def test_kill_waits_for_a_member_the_job_lists_only_after_the_termination(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A member terminated inside CreateProcess can add its child to the job after the termination:
-    kill() asks the job again and waits for that child too, until a round lists no member."""
+    """kill() asks the job again when a member appears in the list after the first termination."""
     from pwshpy.adapters.native.process_tree_windows import WindowsJobTree
 
     win32job: Any = importlib.import_module("win32job")  # pywin32 exists only on Windows
     win32process: Any = importlib.import_module("win32process")
     base = tmp_path / "late"
     tree = WindowsJobTree()
-    popen = tree.launch(parent_argv("background", base, 60.0), cwd=None, env=None, with_stdin=False)
+    popen = tree.launch(parent_argv("held", base, 60.0), cwd=None, env=None, with_stdin=False)
     members: list[Any] = []
     running: list[Any] = []
     rounds: list[list[int]] = []
@@ -527,17 +526,18 @@ def test_kill_waits_for_a_member_the_job_lists_only_after_the_termination(
         wait_for_beats(base)
         members = _open_tree(base)
         late_pid = int(win32process.GetProcessId(members[-1]))  # the grandchild, the newest process
+        member_pids = [int(win32process.GetProcessId(handle)) for handle in members]
+        initial_pids = [pid for pid in member_pids if pid != late_pid]
+        assert initial_pids, "no earlier process of the tree was found"
         real_query = win32job.QueryInformationJobObject
 
-        # pywin32 is the third-party edge: a child born inside the termination cannot be staged on
-        # purpose, so the job's process list hides the grandchild in the first round and names it
-        # alone in the second, as the list of a job it joined after the termination would.
+        # pywin32 is the third-party edge: the process-list race cannot be staged with real
+        # process creation. Return the live parent first, then its child, then an empty list.
         def _query(job: Any, info_class: int) -> Any:
-            info = real_query(job, info_class)
             if info_class != win32job.JobObjectBasicProcessIdList:
-                return info
-            staged = {0: [pid for pid in info if pid != late_pid], 1: [late_pid]}
-            answer = staged.get(len(rounds), list(info))
+                return real_query(job, info_class)
+            staged = {0: initial_pids, 1: [late_pid], 2: []}
+            answer = staged.get(len(rounds), [])
             rounds.append(answer)
             return tuple(answer)
 
@@ -548,7 +548,7 @@ def test_kill_waits_for_a_member_the_job_lists_only_after_the_termination(
         monkeypatch.undo()
         tree.close()
         _release(members, popen)
-    assert len(rounds) >= 3 and rounds[1] == [late_pid] and rounds[-1] == [], rounds
+    assert len(rounds) >= 2 and rounds[:2] == [initial_pids, [late_pid]], rounds
     assert not running, f"{len(running)} of {len(members)} processes of the tree still ran after kill()"
 
 

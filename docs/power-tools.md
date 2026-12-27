@@ -31,11 +31,11 @@ command, `/bin/sh` with the stub that gives root's pwsh root's own home and then
 see below), silently, and when it may,
 the command runs as `sudo -n <command>` at once. Probing the very program keeps a rule for some other
 program only from passing the check and then refusing the command; for a `.ps1` that includes a rule
-naming only `pwsh`, which is asked for the password as before. An explicit `executable=` and a frozen
+naming only `pwsh`, whose user is asked for the password. An explicit `executable=` and a frozen
 build are never probed (only a Python can be run to do nothing), so they start at `sudo -v` below, and
 a `NOPASSWD` user can be asked. sudo's default
 `verifypw=all` is why the check comes first: `sudo -v` wants a password unless every sudoers rule of
-the user is `NOPASSWD`, so beside Ubuntu's `%sudo` rule it asked for one the command does not need.
+the user is `NOPASSWD`, so beside Ubuntu's `%sudo` rule it asks for one the command does not need.
 Otherwise the password is asked by `sudo -v` first, and only then is the command run, as
 `sudo -n <command>`. sudo exits 1 when it refuses, which is also an ordinary exit code, so asking
 separately is what lets a refusal be told apart from the command's own result. The `-n` means sudo is
@@ -48,7 +48,7 @@ On Windows `ps.elevate()` and `pwshpy --elevate` refuse a directory on a `net us
 child from that path, with or without `EnableLinkedConnections`, and from a UNC directory an elevated `cmd.exe`
 works in `C:\Windows` instead and a bare program name can run an executable on the share as administrator.
 Change to a local path, or to the UNC path if you mean it: a process already there, or an explicit UNC `cwd=`,
-goes on as before. A remembered drive that is currently disconnected is not refused, because Windows then answers
+is not refused. A remembered drive that is currently disconnected is not refused, because Windows then answers
 with no share to name; it gets the prompt.
 
 A script on a `net use` drive, started from a local directory, is refused the same way when
@@ -79,6 +79,9 @@ pwshpy is-elevated -q && pwshpy clear_event_log Application   # gate a privilege
 pwshpy --elevate clear_event_log Application                  # relaunch elevated if needed
 ```
 
+`clear_event_log` empties the log for good; `--backup PATH` exports it to a file first. It is
+Windows-only.
+
 When the prompt is refused, `pwshpy --elevate` exits 77 (`EX_NOPERM` from `sysexits.h`) and writes a
 line starting `pwshpy: elevation declined` to stderr, so a caller can tell a refusal from the
 relaunched command's own failure. The packed runners below do the same for `--pwshpy-elevate` and
@@ -87,7 +90,7 @@ relaunched command's own failure. The packed runners below do the same for `--pw
 host without `sudo` they exit 127 instead, a missing tool rather than a refusal). A command that itself exits 77 still looks the same by exit code alone; the stderr line
 is what tells them apart. The `.sh` runner starts that relaunch as a child of its shell rather than
 replacing itself with it, so sudo's `timestamp_type=ppid` finds the credential the prompt cached; a
-signal sent to the runner's process alone therefore no longer reaches sudo and the relaunched
+signal sent to the runner's process alone therefore does not reach sudo and the relaunched
 script, while one sent to the whole process group (Ctrl-C in a terminal, `timeout`, a systemd stop)
 still does.
 
@@ -100,8 +103,8 @@ variables sudo passed (`HOME`, the XDG directories, `NETRC`, `UV_CREDENTIALS_DIR
 pass), points `HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` at root's home, unsets
 `PSModulePath` so pwsh computes its default below that home, and starts pwsh. So root's pwsh neither
 creates root-owned files in the caller's `~/.cache/powershell` nor has the caller's PowerShell module
-directory in its module path, which it did under a `HOME` and `PSModulePath` that sudoers kept
-(`env_keep`, or `env_reset` turned off), before a line of the runner ran. The packed script still sees
+directory in its module path, not even where sudoers keeps `HOME` and `PSModulePath` (`env_keep`, or
+`env_reset` turned off). The packed script still sees
 the home variables sudo passes: root's `HOME` under a default sudo, the caller's where sudoers keeps
 `HOME` or turns `env_reset` off; `PSModulePath` is root pwsh's own default.
 When the passwd database names no home for root, or there is no `/bin/sh`, the run stops with exit
@@ -139,6 +142,10 @@ r.stdout, r.stderr  # captured text
 r.check()  # raises NativeCallError on a nonzero exit (opt-in "stop on error")
 ```
 
+The result also carries `argv` and `duration_s`. `input_text=` is written to the program's stdin.
+`env=` is the program's whole environment, not an addition to yours (on Windows only `SYSTEMROOT` is
+added when you leave it out): pass `{**os.environ, "NAME": "value"}` to add a variable.
+
 `timeout=` takes seconds in `(0, 2147483]` (the longest wait every OS can honour); anything else,
 NaN included, raises `ValueError` before the program starts. A run that outlives `timeout=` is
 killed and raises `OperationTimeoutError` (its `.timeout` holds the limit), a subclass of the `NativeCallError` a missing or unstartable program raises: catch
@@ -160,7 +167,8 @@ r.truncated  # True when stdout or stderr was longer than 1 MB
 CLI: `pwshpy exec --max-output-bytes N -- PROG ARGS`; the cut shows only in `--json` (the record's
 `truncated` field), and `--max-output-bytes 0` is a usage error (exit 2).
 
-CLI: `pwshpy exec -- git status` (put the program after `--` so its flags are not parsed by pwshpy).
+CLI: `pwshpy exec -- git status` (put the program after `--` so its flags are not parsed by pwshpy);
+`--cwd DIR` runs it in another directory. pwshpy exits with the program's own exit code.
 Piped or redirected, the program's stdout and stderr are written as UTF-8 bytes whatever the console
 code page (see [CLI Reference](cli-reference.md#portable-record-commands)).
 A run that hits `--timeout` exits 110 (ETIMEDOUT) with an `OperationTimeoutError` line on stderr; a
@@ -227,8 +235,8 @@ Read-only: only `Search` is called, never Download or Install. `criteria=` takes
 string and is passed to `IUpdateSearcher.Search` verbatim (`"IsInstalled=1"` lists what is
 installed; a malformed string is the agent's error, raised as `NativeCallError` with its HRESULT
 on `.hresult`).
-The timeout must be in `(0, 2147483]` seconds (`ValueError` otherwise, at the call). The search
-starts when the pipeline is first iterated, and it is not streamed: the agent returns the whole
+The timeout must be in `(0, 2147483]` seconds (`ValueError` otherwise, at the call); the default is
+300. The search starts when the pipeline is first iterated, and it is not streamed: the agent returns the whole
 result before the first record is yielded, so `.take(n)` or `.first()` does not make it shorter.
 A timed-out search raises `OperationTimeoutError` (its `.timeout` holds the limit), a subclass of the
 `NativeCallError` a Windows Update agent failure raises (its HRESULT is in the message and in
@@ -241,8 +249,8 @@ the child. A script that calls `get_windows_update` at module level without an
 `NativeCallError` ("worker exited without a result"); put the call under the guard (the `pwshpy`
 CLI already does).
 
-CLI: `pwshpy get_windows_update --timeout 600 --jsonl`; a timeout prints one `timed out` line on
-stderr and exits **110** (ETIMEDOUT).
+CLI: `pwshpy get_windows_update --timeout 600 --jsonl` (`--criteria` takes the search string);
+a timeout prints one `timed out` line on stderr and exits **110** (ETIMEDOUT).
 
 ### Selecting updates by category
 
@@ -308,13 +316,16 @@ Those are defaults, not fixed: `write_text` and `write_text_stream` take `encodi
 before the file is opened) and
 `bom=False` (True prepends the encoding's byte-order mark). `write_records` writes one JSON object
 per line by default; `jsonl=False` writes a single JSON array instead, still UTF-8 without a BOM.
+`download_file` takes `timeout=30.0`, the seconds allowed for the connection and for each read, not for
+the whole download (`--timeout` on the CLI), and `chunk_size=65536`, the bytes copied per read. An
+existing file is overwritten.
 
 `get_content_lines` keeps each line's line end (`"\n"` after Python's universal-newline
 translation), where `Get-Content` strips it, so use `line.rstrip("\n")` when you want the bare
 text.
 
-CLI: `pwshpy write_text PATH` (reads stdin), `pwshpy get_content PATH` (streams; UTF-8 bytes when
-piped, see [CLI Reference](cli-reference.md#portable-record-commands)), `pwshpy download_file URL
+CLI: `pwshpy write_text PATH` (reads stdin), `pwshpy get_content PATH` (streams; `--encoding` names the
+file's encoding, default UTF-8; UTF-8 bytes when piped, see [CLI Reference](cli-reference.md#portable-record-commands)), `pwshpy download_file URL
 DEST`. `write_text` reads a piped stdin as UTF-8 on every OS, whatever the console code page, which
 is what pwsh 7 and pwshpy itself send into a pipe; a leading UTF-8 BOM in the input is dropped. Pass
 `--input-encoding cp1252` (or any text encoding name) for a piped source that writes another
@@ -335,10 +346,13 @@ a `NativeCallError` on Windows and not an error on Linux. The secret is a `Secre
 repr / JSON / logs:
 
 ```python
-cred = ps.get_credential("svc")  # non-echoing prompt
+cred = ps.get_credential("svc")  # non-echoing prompt; without a name it asks for that too
 ps.save_credential("prod-db", "svc", cred.secret.get_secret_value())
 later = ps.load_credential("prod-db")  # None if absent; secret stays masked
 ```
+
+`get_credential` also takes `prompt=` (the text shown, `"Password: "`) and `target=`, a label kept on
+the returned record; it stores nothing.
 
 CLI: `pwshpy save_credential TARGET USER` (secret from a hidden prompt, never an argv flag),
 `pwshpy load_credential TARGET` (secret shown masked), `pwshpy delete_credential TARGET`.
@@ -378,11 +392,17 @@ pwshpy pack tool.py -o dist/tool.ps1        # embed the entry + the local module
 pwshpy pack tool.py -o dist/tool.sh         # a POSIX shell runner instead (auto-detected)
 pwshpy pack tool.py -o run --format sh      # force the shell runner for a name without a suffix
 pwshpy pack tool.py --include data.json     # for what import analysis cannot see
+pwshpy pack tool.py --with rich --force     # add a dependency; overwrite an existing tool.ps1
+pwshpy pack app/tool.py --root .            # resolve local imports from here, not from app/
 pwshpy pack setup.py --elevate              # a runner that relaunches itself elevated (UAC / sudo)
 pwshpy pack tool.py --min-uv 0.13.15        # the oldest uv the runner runs the script with
 pwshpy pack tool.py --min-uv none           # any uv the runner finds runs the script
 pwshpy unpack dist/tool.sh -o src/          # restore the sources (format sniffed automatically)
 ```
+
+`pack` and `unpack` refuse to overwrite an existing file without `--force` (exit 1), `unpack` writes
+to the current directory without `-o`, and both print the manifest, as JSON with `--json` or `--jsonl`.
+A packed file outside the root (the entry's own directory unless `--root` names another) is refused.
 
 **The two runners are the same feature, one per world.** A `.ps1` runs on Windows PowerShell 5.1 and
 pwsh 7; a `.sh` runs under **any POSIX `/bin/sh`, not only bash** - dash, busybox ash, macOS `sh`,
@@ -423,10 +443,10 @@ number, reading the leading `X.Y.Z` of `uv --version` (a build suffix such as `+
 not count). When the uv it found first is older than the minimum, the runner first looks for one
 that is not, further on `PATH` and in the folders uv's installer uses (in an elevated run also
 passing the trust rule below, and on Windows in the machine folder it installs uv into), and takes
-that one without a line: an old uv early on `PATH` that cannot update itself (a `uv.exe` copied by
-hand into a machine-wide folder) then no longer makes every start install uv again. Before it
-compares, the runner runs `uv self update` once on the uv it took, at every start, so a uv that
-already meets the minimum still gets uv's fixes. That costs a network round trip per start; an
+that one without a line, so an old uv early on `PATH` that cannot update itself (a `uv.exe` copied by
+hand into a machine-wide folder) does not make every start install uv again. The runner then runs
+`uv self update` once on the uv it took, at every start, and compares again: a uv that already meets
+the minimum still gets uv's fixes. That costs a network round trip per start; an
 update that changes nothing writes nothing, one that does writes `pwshpy: uv self update brought the
 uv at <path> from <old> to <new>`, and a failed one (a uv a package manager installed refuses it, a
 machine without internet fails it) writes `pwshpy: uv self update failed (...) for the uv at <path>;
@@ -478,7 +498,7 @@ Details worth knowing:
   forwarded `-PwshPyClean` or `-PwshPyRelay` (a switch only the elevated relaunch sets) cannot steer
   the run. A `--` that comes before every
   script argument is the artefact's and is not passed on (`-- --` hands the script a leading `--`);
-  one after a script argument reaches the script, so `tool a -- b` works as before. The `.ps1` reads
+  one after a script argument reaches the script, so `tool a -- b` arrives whole. The `.ps1` reads
   its switches anywhere up to that `--` and in any case; the `.sh` reads them only up to the first
   word that is not one of them, exact case. An elevated relaunch puts its own `--` before your words,
   so the elevated child reads them the same way. PowerShell drops a bare `--` after `&` before the
@@ -546,7 +566,7 @@ Details worth knowing:
   before 3.15 writes a redirected stream in the ANSI code page otherwise, and the parent reads the
   relay as UTF-8. With its own stdout or stderr redirected (a pipe, a file), the parent writes the
   relayed text there as UTF-8, as a run that is not elevated hands over the script's own bytes; on a
-  console it writes through the console as before. It never changes the console's code page.
+  console it writes through the console. It never changes the console's code page.
 - **An elevated run only runs a uv no other account can modify.** Run with an administrator token,
   as SYSTEM (a scheduled task) or as root, the runner executes uv with those rights, so a `uv` that
   another account can replace would hand that account the machine. What decides is who can write the
@@ -663,8 +683,8 @@ Details worth knowing:
   it inherits the permissions there, so only SYSTEM and Administrators may change it. The next item
   says who may read what. The running account's profile is not used, because another account may be
   able to change it: an app can grant a group of its own write access to `AppData` and grant it
-  again whenever it is taken away, and the check below then refuses every elevated run. That check
-  is the same as before and is applied to the machine folder too: one another account owns or may
+  again whenever it is taken away, and the check below then refuses every elevated run. The
+  machine folder has to pass that check too: one another account owns or may
   change is refused with exit code 127, never taken over or repaired. A run that is not elevated
   keeps using the profile (`%LOCALAPPDATA%\pwshpy-pack`, uv's own defaults), so a PC where both
   happen has a second managed Python and uv cache. An administrator can delete the folder to free
@@ -740,7 +760,8 @@ Details worth knowing:
   `<Program Files>\Common Files\pwshpy\uv\python` on Windows, in the machine folder above, and
   `<home>/.local/share/uv/python` on POSIX, the home the passwd database records for the euid (asked
   of `getent`, `id -P` or `/etc/passwd` in the fixed helper directories; no answer stops the run
-  with exit code 70), whatever `APPDATA`, `HOME` or `XDG_DATA_HOME` say. A machine with none gets
+  with exit code 70, a `.ps1` started as root itself with 1),
+  whatever `APPDATA`, `HOME` or `XDG_DATA_HOME` say. A machine with none gets
   one on the first elevated run: the runner calls `uv python install --no-bin` (plus `--no-registry`
   on Windows), which downloads a CPython build (about 36 MiB, unpacked to about 100 MB, hence a slow
   first run and a failure without network access), unless `UV_PYTHON_DOWNLOADS` is `never` or
@@ -786,13 +807,14 @@ Details worth knowing:
   `.python-version` uv would read from the script's directory upwards (the cache, which
   `PWSHPY_PACK_CACHE` can put anywhere) and every `.venv` above the caller's directory or above
   `System32` (any authenticated user can create `C:\.venv`) are never consulted. `--no-config`, on
-  every uv call an elevated run makes (`uv run`, `uv python find`, `uv python install`), means no
-  `uv.toml` is read at all: not the system-wide one (`%SYSTEMDRIVE%\ProgramData\uv\uv.toml` on
+  every uv call an elevated run makes for the script (`uv run`, `uv python find`, `uv python install`;
+  not a root run's `uv self update`), means they read no
+  `uv.toml` at all: not the system-wide one (`%SYSTEMDRIVE%\ProgramData\uv\uv.toml` on
   Windows, `/etc/uv/uv.toml` or one under `XDG_CONFIG_DIRS` on POSIX), not the user's, and not one
   above the starting directory, since any of them could name a cache directory, a package index or a
   Python download mirror. With the variables that name the same dropped too (listed below) and
   `--no-env-file` on `uv run` (no `.env` file, whatever `UV_NO_ENV_FILE` says), an elevated run uses
-  uv's defaults plus the runner's own flags and directories (user decision): the default package
+  uv's defaults plus the runner's own flags and directories: the default package
   index, no find-links location or insecure host, and a cache directory of its own,
   which the runner names to uv (`UV_CACHE_DIR`, with a `pwshpy: uv caches in <dir>` line on stderr)
   the way it names the managed-Python directory, so not uv's default, which would follow
@@ -809,7 +831,7 @@ Details worth knowing:
   buckets clean, only an account that may already change their permissions (the owner, an
   administrator, root) can give another account rights deeper down. A custom install
   directory, download mirror, package index or cache directory cannot be configured for it. A
-  directory named `C:\uv.toml` therefore no longer stops elevated `.ps1` runs. The packed script
+  directory named `C:\uv.toml` therefore does not stop an elevated `.ps1` run. The packed script
   still runs in your directory: uv runs the generated shim, which changes back to it first, or stops
   with `pwshpy pack: cannot return to the working directory <dir>` and exit code 70 when the
   elevated account cannot enter it (a root-squashed NFS export). What you gave relative to your
@@ -855,7 +877,7 @@ Details worth knowing:
   either: after the drop the runner sets `GIT_CONFIG_GLOBAL`, with a line on stderr, so neither the
   `.gitconfig` below the `HOME` (or, on Windows, `USERPROFILE`, which a UAC relaunch keeps as the
   caller's) nor `git/config` below `XDG_CONFIG_HOME` that the run was given applies (a
-  `core.fsmonitor` command planted there ran from uv's git fetch before, measured). On POSIX it is
+  `core.fsmonitor` command planted there would run from uv's git fetch). On POSIX it is
   `/dev/null`. On Windows it is an empty file the runner creates in the machine folder:
   `<Program Files>\Common Files\pwshpy\empty.gitconfig`, which Git for Windows 2.55 reads as an
   empty configuration (measured); not the `NUL` device, which an MSYS2 or Cygwin git may read as a
@@ -868,7 +890,7 @@ Details worth knowing:
   would create the file on the same share. The packed script inherits the variable, so a git it runs
   reads no global configuration file either: no `user.name`/`user.email` and no `credential.helper`
   from the
-  elevated account's own `.gitconfig` (an elevated 1.5.x run read them). A script that needs them
+  elevated account's own `.gitconfig`. A script that needs them
   passes them itself (`git -c user.name=... -c user.email=...`) or points `GIT_CONFIG_GLOBAL` at a
   file it trusts before it runs git. git honours `GIT_CONFIG_GLOBAL` from 2.32 on; an older git
   ignores it and still reads those files. So a root `.sh` run of a script with a git source asks the
@@ -920,10 +942,10 @@ Details worth knowing:
   it is created (`pwshpy: setting TMPDIR=<dir>` on stderr; a directory another account can modify
   stops the run with `pwshpy: refusing the temporary directory` and exit code 127), so no temporary file or
   directory uv, git or a build backend makes as root sits where the caller could swap it for a link.
-  Before, uv and git used the ones `sudo -E` or `env_keep` handed over:
-  uv read the caller's netrc and credentials file and created root-owned directories below the
-  caller's home, and a credential helper the administrators configured read and rewrote the
-  caller's `~/.git-credentials` as root (measured). The packed script gets the caller's values back
+  With the ones `sudo -E` or `env_keep` can hand over,
+  uv would read the caller's netrc and credentials file and create root-owned directories below the
+  caller's home, and a credential helper the administrators configured would read and rewrite the
+  caller's `~/.git-credentials` as root. The packed script gets the caller's values back
   from the shim, and a variable the caller had not set is unset again, as it gets the caller's
   `PATH` back. The shim gives back these variables and no others, whatever the hand-over
   (`PWSHPY_PACK_CALLER`) names. A `.ps1` run that hands nothing over removes a hand-over marker the
@@ -973,16 +995,18 @@ Details worth knowing:
   can hand over from the caller; an elevated run on Windows unpacks below the machine folder,
   `<Program Files>\Common Files\pwshpy\pwshpy-pack`, never below `LOCALAPPDATA`. A root run decides the modes of
   what it unpacks itself (directories 0755, nothing group- or world-writable), so a caller's umask
-  002 no longer gets its own unpack refused. Both runners serialize a cold-cache extraction with an
+  002 does not get its own unpack refused. Both runners serialize a cold-cache extraction with an
   atomic lock, the file `<cache dir>.lock` (held open by the `.ps1`, created under `noclobber` by the
   `.sh`), so two concurrent first runs never race. A run that finds it held waits about 60 s (`.ps1`)
   or 10 minutes (`.sh`), then stops with `timed out` and `waiting to unpack` in its error and exit code
   1 (70 from the child of `-PwshPyElevate`). A `.sh` run that was killed while it unpacked (`kill -9`, a
   power cut) leaves its lock file behind, and the next first run waits for it in vain: delete
   `<cache dir>.lock` when no run is active.
-- **Packing is deterministic**: identical sources produce identical bytes (the `.sh` tar is built
-  with fixed mtime/mode/order), so the payload hash is a stable cache key and two builds are
-  comparable.
+- **Packing is deterministic**: the payload archive is built with fixed mtime/mode/order, so packing the same
+  sources again gives the same payload hash, a stable cache key, and two builds are comparable. The
+  `.sh` payload is an uncompressed tar; the `.ps1` payload is a compressed zip, whose bytes also depend
+  on the zlib of the Python that packs. The runner around the payload also depends on the pwshpy version,
+  `--with`, `--elevate` and the minimum uv version, by default that of the packing machine's uv.
 
 ## .NET - safe cmdlet binding and parameter discovery
 
@@ -991,23 +1015,30 @@ six streams, and `ps.get_command` tells you what parameters a cmdlet takes:
 
 ```python
 result = ps.cmdlet("Get-ChildItem", Path="C:/logs", Recurse=True)  # safe bound params
-result.output, result.warnings, result.errors  # every stream, typed
+result.output  # the objects; .errors, .warnings, .verbose, .debug, .information hold text lines
 
 info = ps.get_command("Get-Item")  # typed introspection
 [p.name for p in info.parameters if p.mandatory]  # discover mandatory params
 ```
 
 AD / Exchange / Azure and any other module cmdlet run this way too; a few common ones have typed
-shortcuts (`ps.get_ad_user(Filter="*")`, `ps.get_mailbox(...)`, `ps.get_az_vm(...)`). CLI:
-`pwshpy run "..."`, `pwshpy cmdlet Get-ChildItem -p Path=C:/logs -p Filter=*.log`,
+shortcuts: `ps.get_ad_user(Filter="*")`, `ps.get_ad_group`, `ps.get_ad_computer`, `ps.get_mailbox`,
+`ps.get_az_vm` and `ps.get_az_resource_group`. `ps.run(script)` runs a whole script and returns its
+output objects. All but `get_command` take `timeout=` (`--timeout` on the CLI) in seconds, by default
+without a limit.
+
+CLI: `pwshpy run "..."`, `pwshpy cmdlet Get-ChildItem -p Path=C:/logs -p Filter=*.log`,
 `pwshpy get_command Get-Item`. The CLI's `-p` binds strings only, so a switch such as `-Recurse` needs
-`run` there. All of these need the `[full]` extra, the .NET 10 runtime and PowerShell 7.6, and a module
-cmdlet also its module (see [INSTALL.md](../INSTALL.md)).
+`run` there. `pwshpy cmdlet` and the shortcuts print the output only, so an error the cmdlet wrote to
+its error stream shows only with `--streams`. All of these need the .NET
+packages (install pwshpy with the `[full]` extra, see [the install page](../INSTALL.md)), the .NET 10
+runtime and PowerShell 7.6, and a module cmdlet also its module.
 
 ## Whole classes of gotchas, gone by design (with tests that keep it that way)
 
-- **No execution-policy wall.** pwshpy is Python; `pip install pwshpy` then `pwshpy get_service`
-  just runs. No `Set-ExecutionPolicy` / `-ExecutionPolicy Bypass` dance (the native backend never
+- **No execution-policy wall.** pwshpy is Python: once it is
+  [installed](https://github.com/bitranox/pwshpy/blob/master/INSTALL.md), `pwshpy get_service` just
+  runs. No `Set-ExecutionPolicy` / `-ExecutionPolicy Bypass` dance (the native backend never
   touches PowerShell at all).
 - **No single-item collapse.** `.to_list()` is always a real list - length 0, 1, or N - so `len()`
   is always right and a one-row result is not silently a scalar.
@@ -1020,7 +1051,8 @@ cmdlet also its module (see [INSTALL.md](../INSTALL.md)).
 - **Errors are exceptions.** A failed operation raises a `PwshPyError`, an argument out of range a
   `ValueError`. No terminating-vs-non-terminating, no `-ErrorAction Stop`. One exception: `ps.cmdlet`
   and the module shortcuts hand you the cmdlet's error stream in `.errors` (`.had_errors` says there is
-  one) instead of raising; `ps.run` raises.
+  one) instead of raising; `ps.run` raises. A terminating error or a timeout raises `PowerShellError`
+  from all of them.
 
 Most native read commands are pinned by an oracle test that compares their records to the real cmdlet
 (`Get-Service`, `Get-WinEvent`, ...) on locale-invariant fields, so these properties stay true.

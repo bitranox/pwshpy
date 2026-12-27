@@ -591,7 +591,8 @@ The `defaultconfig.toml` and files in `defaultconfig.d/` (bundled with the packa
 
 ### Logging settings
 
-pwshpy itself has one group of settings, `[lib_log_rich]`. The comments in
+The settings of pwshpy itself are the logging ones, in `[lib_log_rich]`. (`[lib_layered_config]`
+only sets the [file permissions](#file-permissions-posix-only) of `config-deploy`.) The comments in
 [`90-logging.toml`](https://github.com/bitranox/pwshpy/blob/master/src/pwshpy/adapters/config/defaultconfig.d/90-logging.toml)
 explain each key at length.
 

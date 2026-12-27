@@ -18,6 +18,9 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 - The installation page describes uv only, with one install line that brings its own Python 3.15 and
   keeps out packages younger than 7 days.
 - CONFIG.md lists every logging setting with its default.
+- The library page names every public `ps` method and the errors it raises. The CLI reference and the
+  page on packed scripts and elevation are checked against the program and corrected.
+- The `using-pwsh` skill installs with uv only, with the same lines as the installation page.
 - The security policy links GitHub's private vulnerability report.
 - The `using-pwsh` skill (plugin 1.25.1): `pwshpy pack --elevate`, the argument limit under Windows
   PowerShell 5.1, no key prompt at the end of an elevated run, and what exit code 77 leaves out.

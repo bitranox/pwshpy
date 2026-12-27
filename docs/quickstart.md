@@ -141,5 +141,7 @@ mirrored in the central [bitranox-skills](https://github.com/bitranox/bitranox-s
 ```bash
 pwshpy info
 python -m pwshpy info    # in an environment that has pwshpy
-uvx pwshpy info          # without installing it
 ```
+
+To run it once without installing it, use the `uvx` line on the
+[installation page](https://github.com/bitranox/pwshpy/blob/master/INSTALL.md#try-it-without-installing).

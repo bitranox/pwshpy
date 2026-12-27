@@ -77,8 +77,9 @@ Every other name matches `Get-Process`'s `ProcessName` (psutil's `.exe` is strip
 
 A read command that lists things returns a lazy `Pipeline`. One that answers about a single thing
 returns the value itself: `get_item`, `get_content`, `test_path`, `get_uptime`, `get_computer_info`,
-`get_current_identity`, `get_known_folder`, `get_shortcut`, `get_credential`, `test_connection` and
-`get_command`.
+`get_current_identity`, `get_known_folder`, `get_shortcut`, `get_credential`, `load_credential`,
+`test_connection`, `is_elevated` and `get_command`. [All methods](#all-methods) lists every method
+with its signature and what it returns.
 
 | Operator                             | Kind      | What it does                                                                          |
 |--------------------------------------|-----------|---------------------------------------------------------------------------------------|
@@ -91,8 +92,9 @@ returns the value itself: `get_item`, `get_content`, `test_path`, `get_uptime`, 
 
 ## Memory model (read this once)
 
-Nothing is read from the source until a terminal operator or `sort_by()` pulls it, and the operators
-split by memory cost:
+Nothing is read from the source until a terminal operator, a `for` loop or `sort_by()` pulls it, so an
+error in reading it is raised then too. (`get_content_lines` opens its file at the call, so a missing
+file raises there.) The operators split by memory cost:
 
 - **Streaming, O(1) extra memory:** `where` / `select` / `take` pull one item at a time; `first`
   pulls until the first match and then stops. `ps.get_win_event("System").where(is_error).take(10)`
@@ -233,15 +235,16 @@ written as `Description=pwshpy task`. The `ExecStart=` line is
 itself and expands `$VAR` / `${VAR}` from the unit's environment (write `$$` for a literal dollar).
 A `program` starting with `@`, `-`, `:`, `+`, `!` or `|` is a `ConfigurationError`: systemd reads
 that character as an `ExecStart=` prefix even inside quotes, `+` would run it with full privileges,
-ignoring `User=`, and `|` through a shell. So is a `program` that is a lone `;` (systemd's
-command-line separator).
+ignoring `User=`, and `|` through a shell. So is an empty `program` or one that is a lone `;`
+(systemd's command-line separator).
 
 The task name must be a name systemd accepts for a unit, at most 247 characters (255 with
-`.service`), or the call raises `ConfigurationError` before anything is written or sent. `register`
-and `unregister`, which write and delete unit files, take ASCII letters, digits, `:`, `-`, `_` and
-`.` only, so no `@` (a template or instance unit) and no backslash. `run`, `stop`, `enable` and
-`disable` write no unit file (`enable` and `disable` only add or remove the `timers.target.wants`
-link) and also take an instance name such as `zfs-scrub-monthly@rpool`, as
+`.service`), or the call raises `ConfigurationError` before anything is written or sent.
+`ps.register_scheduled_task` and `ps.unregister_scheduled_task`, which write and delete unit files,
+take ASCII letters, digits, `:`, `-`, `_` and `.` only, so no `@` (a template or instance unit) and
+no backslash. `ps.start_scheduled_task`, `ps.stop_scheduled_task`, `ps.enable_scheduled_task` and
+`ps.disable_scheduled_task` write no unit file (the last two only add or remove the
+`timers.target.wants` link) and also take an instance name such as `zfs-scrub-monthly@rpool`, as
 `ps.get_scheduled_task()` lists it: a non-empty part before the first `@`, then an instance of the
 same characters plus `@`; either part may hold systemd's `\xNN` escapes
 (`zfs-scrub-monthly@my\x2dpool`, as `systemd-escape` writes `my-pool`), which are part of the name. A
@@ -250,14 +253,14 @@ the Windows form `\Folder\Name`: every backslash and `/` ends a folder, so `\Tas
 `backup` and `\Maintenance\xfer_logs` names `xfer_logs`. In any other task path a folder ends at `/` or
 at a backslash that does not start such an escape. Every unit
 pwshpy writes carries `X-PwshPy=<version>` in `[Unit]`, which systemd ignores, and pwshpy only
-replaces or deletes a unit that carries it: `register` raises `NativeCallError` when
+replaces or deletes a unit that carries it: registering raises `NativeCallError` when
 `/etc/systemd/system` holds a unit of that name without the key, or systemd already has one from
-anywhere else (a vendor unit under `/lib`, a runtime or masked one), and `unregister` stops,
+anywhere else (a vendor unit under `/lib`, a runtime or masked one), and unregistering stops,
 disables and deletes only the marked files: it raises `NativeCallError` ("not written by pwshpy")
 when a file of that name without the key is there, and ("no such task") when there is no file at
-all. A unit registered by pwshpy 1.5 or earlier carries no key and is refused the same way; to take
-such a task over, remove its `.service` / `.timer` files under `/etc/systemd/system` by hand
-(`systemctl disable --now` the timer first), or add `X-PwshPy=` to their `[Unit]` section.
+all. To take over a task whose units lack the key, remove its `.service` / `.timer` files under
+`/etc/systemd/system` by hand (`systemctl disable --now` the timer first), or add `X-PwshPy=` to
+their `[Unit]` section.
 `ps.enable_scheduled_task` on a boot timer also only enables it, because systemd runs a started boot
 timer at once when its offset has already passed. On Linux `ps.enable_scheduled_task` and
 `ps.disable_scheduled_task` need a timer with an `[Install]` section: for a task registered without
@@ -267,13 +270,13 @@ triggers, which has no `.timer`, they raise `NativeCallError`.
 `ps.get_scheduled_task()` yields. Its principal and run-information fields (its `settings` are
 described under [Task settings](#task-settings)):
 
-| Field              | Windows                                                                               | Linux                                                                                                |
-|--------------------|---------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------|
-| `user_id`          | the principal's SID; `""` for a group principal or an account that no longer resolves | the service's `User=` as a decimal uid, `"0"` for root; `""` when it cannot be read or resolved      |
-| `run_level`        | `Limited` / `Highest`; None when unreadable                                           | always None (no split token)                                                                         |
-| `last_run_time`    | aware UTC; None when the task never ran                                               | the later of the timer's last trigger and the service's last start, so a `run` counts; None if never |
-| `last_task_result` | the exit code or HRESULT, unsigned 32-bit; None when it never ran or is running now   | the exit status, `128 + signal` when killed; None when it never ran or is running now                |
-| `next_run_time`    | aware UTC; None when nothing is scheduled                                             | the timer's next wall-clock elapse; None for an on-demand task or a boot-only timer                  |
+| Field              | Windows                                                                               | Linux                                                                                                 |
+|--------------------|---------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
+| `user_id`          | the principal's SID; `""` for a group principal or an account that no longer resolves | the service's `User=` as a decimal uid, `"0"` for root; `""` when it cannot be read or resolved       |
+| `run_level`        | `Limited` / `Highest`; None when unreadable                                           | always None (no split token)                                                                          |
+| `last_run_time`    | aware UTC; None when the task never ran                                               | the later of the timer's last trigger and the service's last start, on demand included; None if never |
+| `last_task_result` | the exit code or HRESULT, unsigned 32-bit; None when it never ran or is running now   | the exit status, `128 + signal` when killed; None when it never ran or is running now                 |
+| `next_run_time`    | aware UTC; None when nothing is scheduled                                             | the timer's next wall-clock elapse; None for an on-demand task or a boot-only timer                   |
 
 `last_task_result` 0 means the last run succeeded. On Linux a registered calendar or boot task
 reads `Ready`, a disabled one `Disabled`, and an on-demand task `Ready` (`Running` while it runs).
@@ -284,8 +287,7 @@ reads `Ready`, a disabled one `Disabled`, and an on-demand task `Ready` (`Runnin
 a start while a run is still active, and starts on demand. The field names follow PowerShell's
 `New-ScheduledTaskSettingsSet`. `TaskSettings` is a frozen Pydantic model exported from `pwshpy`
 that refuses unknown keys, and every field defaults to None. A None field writes nothing on either
-OS, so the OS default applies: `settings=None`, `TaskSettings()` and any field you leave out change
-nothing about the task pwshpy registered before this parameter existed.
+OS, so the OS default applies: `settings=None` and `TaskSettings()` register the same task.
 
 | Field                         | What it decides                                                                                                       |
 |-------------------------------|-----------------------------------------------------------------------------------------------------------------------|
@@ -749,14 +751,19 @@ for a `json_body` that cannot be written as JSON.
   directory on a `net use` drive, or it would relaunch a script on such a drive while
   `EnableLinkedConnections` is not set. The message names the UNC path.
 - `ElevationRequiredError` - `ps.require_elevation()` in a process that is not elevated.
-- `PowerShellError` - a .NET error record.
-- `FeatureUnavailableError` - a .NET call without the `[full]` extra.
-- `PlatformUnsupportedError` - a Windows-only call off Windows, a scheduled-task input the running
-  OS has no analog for, or `KnownFolder.PROGRAMS` on Linux or macOS.
+- `PowerShellError` - `ps.run` met a PowerShell error, a hosted call failed or ran out of its
+  `timeout`, or `ps.get_command` found no such command.
+- `FeatureUnavailableError` - a .NET call without the `[full]` extra, the PowerShell 7.6 assemblies
+  or the .NET 10 runtime.
+- `PlatformUnsupportedError` - a Windows-only call off Windows, a service, scheduled-task, event-log,
+  ACL or credential-store call on macOS, a scheduled-task input the running OS has no analog for,
+  `KnownFolder.PROGRAMS` on Linux or macOS, or `ps.get_win_event` on Linux without the `[journald]` extra (see the
+  [install page](https://github.com/bitranox/pwshpy/blob/master/INSTALL.md)).
 - `ConfigurationError` - invalid configuration, scheduled-task inputs that contradict each other,
   a shortcut value a `.lnk` cannot store exactly, an enum argument naming no member (or `UNKNOWN`
-  for a write: `set_service`, `set_item_property`), a `newline` that is not a `LineEnding`, or a
-  `max_bytes` / `max_output_bytes` that is not a whole number `>= 1`; each is raised before
+  for a write: `set_service`, `set_item_property`), a `newline` that is not a `LineEnding`, a
+  `max_bytes` / `max_output_bytes` that is not a whole number `>= 1`, or a `delay_seconds` of
+  `restart_computer` / `stop_computer` outside 0 to 315360000; each is raised before
   anything is written, sent or started.
 - `PackError` - a script could not be packed or unpacked.
 - `CimMethodNotAllowedError` - `ps.invoke_cim_method` was asked for a method outside the read-only
@@ -769,7 +776,8 @@ non-terminating errors in the result's `.errors` (`.had_errors` tells), where `p
 Four listings skip an item they cannot read and log a WARNING naming it: `get_service` (a unit),
 `get_scheduled_task` (a folder or task), `get_volume` (a volume whose usage cannot be read) and
 `get_child_item(recurse=True)` (the contents of a folder below the path you named). Pass `strict=True`
-to raise a `NativeCallError` instead, for example when "not listed" must mean "does not exist". The
+to raise a `NativeCallError` instead, for example when "not listed" must mean "does not exist". (On
+Windows a drive with no medium in it is left out of `get_volume` without a warning, in both modes.) The
 path you name in `get_child_item` always raises when it cannot be listed.
 
 Catch a subclass before its parent (`NativeAccessDeniedError`, `OperationTimeoutError`, `ResponseTooLargeError` and `ElevationDeclinedError` before `NativeCallError`):
@@ -784,6 +792,159 @@ except NativeAccessDeniedError:
 except NativeCallError as exc:
     print(f"failed: {exc} (HRESULT {exc.hresult})")
 ```
+
+## All methods
+
+Every method of `ps`. The parameters after `*` are keyword-only, and `Pipeline[X]` is a lazy pipeline of
+`X` records. `help(ps.get_service)` prints the types and the errors of a method, and
+`ServiceInfo.model_fields` the fields of a record.
+
+### Processes, programs and the computer
+
+| Method                                                                                                     | Returns                   | Notes                                                                                                                                                                 |
+|------------------------------------------------------------------------------------------------------------|---------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `get_process()`                                                                                            | `Pipeline[ProcessInfo]`   | every OS                                                                                                                                                              |
+| `stop_process(pid, *, force=False)`                                                                        | None                      | asks the process to end (`SIGTERM`), kills it with `force=True`; Windows terminates it either way. Returns once the signal is sent                                    |
+| `wait_process(pid, *, timeout=None)`                                                                       | `int` or None             | the exit code; None when the process is already gone or its code cannot be read                                                                                       |
+| `exec(argv, *, cwd=None, timeout=None, env=None, input_text=None, wait_tree=False, max_output_bytes=None)` | `ProcessResult`           | runs an argv list, never a shell line. `.check()` on the result raises on a nonzero exit; output beyond `max_output_bytes` per stream is dropped and `.truncated` set |
+| `get_uptime()`                                                                                             | `SystemUptime`            | every OS                                                                                                                                                              |
+| `get_computer_info()`                                                                                      | `ComputerInfo`            | every OS                                                                                                                                                              |
+| `get_current_identity()`                                                                                   | `CurrentIdentity`         | the account of this process, from its token                                                                                                                           |
+| `environment()`                                                                                            | `Pipeline[EnvVar]`        | the variables of this process                                                                                                                                         |
+| `restart_computer(*, delay_seconds=0, force=True)`                                                         | None                      | Windows only; `force` closes programs with unsaved work                                                                                                               |
+| `stop_computer(*, delay_seconds=0, force=True)`                                                            | None                      | Windows only; `force` as above                                                                                                                                        |
+| `get_hotfix()`                                                                                             | `Pipeline[Hotfix]`        | Windows only                                                                                                                                                          |
+| `get_windows_update(*, criteria="IsInstalled=0 and Type='Software'", timeout=300.0)`                       | `Pipeline[WindowsUpdate]` | Windows only; searches, never installs                                                                                                                                |
+
+### Files and folders
+
+| Method                                                                                                                                                    | Returns                    | Notes                                                                                         |
+|-----------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------|-----------------------------------------------------------------------------------------------|
+| `get_child_item(path, *, recurse=False, strict=False)`                                                                                                    | `Pipeline[FileSystemItem]` | `recurse=True` walks the tree without following links to folders                              |
+| `get_item(path)`                                                                                                                                          | `FileSystemItem`           | raises `NativeCallError` for a missing path                                                   |
+| `test_path(path)`                                                                                                                                         | `bool`                     | a path that cannot be checked is False, with a WARNING                                        |
+| `get_content(path, *, encoding="utf-8")`                                                                                                                  | `str`                      | the whole file                                                                                |
+| `get_content_lines(path, *, encoding="utf-8")`                                                                                                            | `Pipeline[str]`            | line by line, each with its line end                                                          |
+| `new_item(path, *, item_type=FileItemType.FILE)`                                                                                                          | `FileSystemItem`           | `item_type` is a `FileItemType`; missing parent folders are created, an existing item is kept |
+| `copy_item(source, destination, *, recurse=False)`                                                                                                        | None                       | a folder needs `recurse=True` and is merged into an existing `destination`                    |
+| `move_item(source, destination)`                                                                                                                          | None                       | moves or renames                                                                              |
+| `remove_item(path, *, recurse=False)`                                                                                                                     | None                       | a folder that is not empty needs `recurse=True`                                               |
+| `write_text(path, text, *, encoding="utf-8", newline=LineEnding.LF, bom=False)`                                                                           | `Path`                     | `newline` is a `LineEnding`; returns the path                                                 |
+| `write_text_stream(path, chunks, *, encoding="utf-8", newline=LineEnding.LF, bom=False)`                                                                  | `Path`                     | the same, chunk by chunk                                                                      |
+| `write_records(path, records, *, jsonl=True)`                                                                                                             | `Path`                     | JSON Lines, or one JSON array with `jsonl=False`                                              |
+| `get_volume(*, strict=False)`                                                                                                                             | `Pipeline[DiskUsage]`      | the mounted filesystems                                                                       |
+| `get_known_folder(folder)`                                                                                                                                | `Path` or None             | `folder` is a `KnownFolder` or its value                                                      |
+| `get_windows_image(path, *, index=None)`                                                                                                                  | `Pipeline[WindowsImage]`   | every OS                                                                                      |
+| `new_shortcut(path, *, target, arguments=(), working_directory=None, icon=None, icon_index=0, description=None, run_as_administrator=False, force=False)` | `ShortcutInfo`             | Windows only                                                                                  |
+| `get_shortcut(path)`                                                                                                                                      | `ShortcutInfo`             | Windows only                                                                                  |
+
+### Permissions
+
+| Method                                                             | Returns              | Notes                                                                                                                                                                                             |
+|--------------------------------------------------------------------|----------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `get_acl(path)`                                                    | `Pipeline[AclEntry]` | Windows and Linux                                                                                                                                                                                 |
+| `add_acl_ace(path, trustee, rights, *, access_type=AceType.ALLOW)` | None                 | `rights` is a Win32 access mask on Windows and `rwx` bits (4, 2, 1) on Linux. `trustee` is a SID or account name on Windows, `user:NAME` or `group:NAME` on Linux, where only allow entries exist |
+| `remove_acl_ace(path, trustee, *, access_type=None)`               | None                 | `access_type=None` removes all entries of the trustee                                                                                                                                             |
+| `set_owner(path, owner)`                                           | None                 | Windows and Linux; the group stays as it is on Linux                                                                                                                                              |
+
+### Network
+
+| Method                                                                                                                              | Returns                   | Notes                                                               |
+|-------------------------------------------------------------------------------------------------------------------------------------|---------------------------|---------------------------------------------------------------------|
+| `get_net_tcp_connection()`                                                                                                          | `Pipeline[NetConnection]` | every OS                                                            |
+| `get_net_udp_endpoint()`                                                                                                            | `Pipeline[NetConnection]` | every OS                                                            |
+| `get_net_adapter()`                                                                                                                 | `Pipeline[NetAdapter]`    | every OS                                                            |
+| `get_net_ip_address()`                                                                                                              | `Pipeline[NetIpAddress]`  | every OS                                                            |
+| `resolve_dns_name(name, *, timeout=None)`                                                                                           | `Pipeline[DnsRecord]`     | one record per address                                              |
+| `test_connection(host, *, port=443, timeout=5.0)`                                                                                   | `ConnectionTest`          | a TCP connect; does not raise when the host is unreachable          |
+| `invoke_web_request(url, *, method="GET", headers=None, body=None, timeout=30.0, skip_http_error_check=False, max_bytes=None)`      | `WebResponse`             | `http` and `https` only                                             |
+| `invoke_rest_method(url, *, method="GET", headers=None, json_body=None, timeout=30.0, skip_http_error_check=False, max_bytes=None)` | the parsed JSON           | None for an empty body                                              |
+| `download_file(url, dest, *, chunk_size=65536, timeout=30.0)`                                                                       | `Path`                    | returns the path; a transfer that breaks off leaves no partial file |
+
+### Services, scheduled tasks and the event log
+
+| Method                                                                                                                     | Returns                       | Notes                                                                                                                        |
+|----------------------------------------------------------------------------------------------------------------------------|-------------------------------|------------------------------------------------------------------------------------------------------------------------------|
+| `get_service(*, strict=False)`                                                                                             | `Pipeline[ServiceInfo]`       | Windows and Linux (systemd), like the rest of this group unless noted                                                        |
+| `start_service(name, *, timeout=30.0)`                                                                                     | `ServiceInfo`                 | returns the state after the start                                                                                            |
+| `stop_service(name, *, timeout=30.0, wait=True)`                                                                           | `ServiceInfo`                 | returns the state after the stop                                                                                             |
+| `restart_service(name, *, timeout=30.0)`                                                                                   | `ServiceInfo`                 | returns the state after the restart                                                                                          |
+| `set_service(name, start_type)`                                                                                            | `ServiceInfo`                 | `start_type` is a `ServiceStartType`; Linux takes `AUTOMATIC` and `DISABLED` only                                            |
+| `get_scheduled_task(folder_path="\\", *, task_name=None, strict=False)`                                                    | `Pipeline[ScheduledTaskInfo]` | `folder_path` counts on Windows only                                                                                         |
+| `register_scheduled_task(task_path, *, program, arguments="", description="", principal=None, triggers=(), settings=None)` | `ScheduledTaskInfo`           | creates or replaces the task                                                                                                 |
+| `unregister_scheduled_task(task_path)`                                                                                     | None                          | deletes the task                                                                                                             |
+| `enable_scheduled_task(task_path)`                                                                                         | `ScheduledTaskInfo`           | returns the new state                                                                                                        |
+| `disable_scheduled_task(task_path)`                                                                                        | `ScheduledTaskInfo`           | returns the new state                                                                                                        |
+| `start_scheduled_task(task_path)`                                                                                          | None                          | starts it now, without waiting for its end                                                                                   |
+| `stop_scheduled_task(task_path)`                                                                                           | None                          | stops the running task                                                                                                       |
+| `get_win_event(log_name)`                                                                                                  | `Pipeline[EventLogEntry]`     | newest first. A channel on Windows; on Linux a unit (`sshd`), or `System` for the whole journal, with the `[journald]` extra |
+| `clear_event_log(log_name, *, backup_path=None)`                                                                           | None                          | Windows only; `backup_path` saves the log first                                                                              |
+
+### Local accounts
+
+The two `get_` methods work on every OS, the others on Windows and Linux.
+
+| Method                                                                                             | Returns                | Notes                                                         |
+|----------------------------------------------------------------------------------------------------|------------------------|---------------------------------------------------------------|
+| `get_local_user()`                                                                                 | `Pipeline[LocalUser]`  |                                                               |
+| `new_local_user(name, *, password="", full_name="", description="", disabled=False, timeout=30.0)` | `LocalUser`            | on Linux `description` is used only when `full_name` is empty |
+| `remove_local_user(name, *, timeout=30.0)`                                                         | None                   |                                                               |
+| `enable_local_user(name, *, timeout=30.0)`                                                         | `LocalUser`            | returns the new state                                         |
+| `disable_local_user(name, *, timeout=30.0)`                                                        | `LocalUser`            | returns the new state                                         |
+| `get_local_group()`                                                                                | `Pipeline[LocalGroup]` |                                                               |
+| `new_local_group(name, *, description="", timeout=30.0)`                                           | `LocalGroup`           | Linux has no group description and ignores `description`      |
+| `remove_local_group(name, *, timeout=30.0)`                                                        | None                   |                                                               |
+| `add_local_group_member(group, member, *, timeout=30.0)`                                           | None                   |                                                               |
+| `remove_local_group_member(group, member, *, timeout=30.0)`                                        | None                   |                                                               |
+
+### Registry and CIM (Windows only)
+
+| Method                                                                                              | Returns                     | Notes                                                                          |
+|-----------------------------------------------------------------------------------------------------|-----------------------------|--------------------------------------------------------------------------------|
+| `get_item_property(key)`                                                                            | `Pipeline[RegistryValue]`   | the values of a key such as `HKLM/SOFTWARE/Example`; `/` and `\` both separate |
+| `registry_keys(key)`                                                                                | `Pipeline[RegistryKey]`     | the direct subkeys                                                             |
+| `set_item_property(key, name, data, value_type)`                                                    | `RegistryValue`             | `value_type` is a `RegistryValueType`                                          |
+| `remove_item_property(key, name)`                                                                   | None                        | deletes one value                                                              |
+| `new_registry_key(key)`                                                                             | `RegistryKey`               | creates missing parent keys too                                                |
+| `remove_registry_key(key, *, recursive=False)`                                                      | None                        | a key with subkeys needs `recursive=True`                                      |
+| `get_cim_instance(class_name, *, where=None, namespace="root/cimv2")`                               | `Pipeline[CimInstance]`     | `where` is a WQL condition                                                     |
+| `invoke_cim_method(class_name, method_name, *, where=None, namespace="root/cimv2", arguments=None)` | `Pipeline[CimMethodResult]` | read-only methods only                                                         |
+
+### Credentials and elevation
+
+| Method                                                             | Returns              | Notes                                                                                     |
+|--------------------------------------------------------------------|----------------------|-------------------------------------------------------------------------------------------|
+| `get_credential(username=None, *, prompt="Password: ", target="")` | `Credential`         | asks on the terminal; `.secret.get_secret_value()` gives the password                     |
+| `save_credential(target, username, secret)`                        | `Credential`         | Windows Credential Manager, or the Secret Service keyring on Linux; overwrites            |
+| `load_credential(target)`                                          | `Credential` or None | None when nothing is stored under `target`                                                |
+| `delete_credential(target)`                                        | None                 | nothing stored raises `NativeCallError` on Windows and is no error on Linux               |
+| `is_elevated()`                                                    | `bool`               | administrator on Windows, root elsewhere                                                  |
+| `require_elevation()`                                              | None                 | raises `ElevationRequiredError` when not elevated                                         |
+| `elevate(argv=None, *, executable=None, cwd=None, wait=True)`      | `int` or None        | 0 when already elevated, else the exit code of the elevated child; None with `wait=False` |
+
+### Packing a script
+
+| Method                                                    | Returns        | Notes                                                                                                                                      |
+|-----------------------------------------------------------|----------------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| `pack_script(entry, dest=None, *, options=PackOptions())` | `PackedScript` | `options` is a `PackOptions(include=(), with_packages=(), root=None, force=False, format=RunnerFormat.AUTO, elevate=False, min_uv="auto")` |
+| `unpack_script(source, dest, *, force=False)`             | `PackedScript` | restores the sources; `force=True` overwrites existing files                                                                               |
+
+### Hosted PowerShell
+
+These run in the hosted .NET engine. Install it with the `[full]` extra, see the
+[install page](https://github.com/bitranox/pwshpy/blob/master/INSTALL.md).
+
+| Method                                             | Returns              | Notes                                                                  |
+|----------------------------------------------------|----------------------|------------------------------------------------------------------------|
+| `run(script, *, timeout=None)`                     | `list`               | the output objects of a script; a PowerShell error raises              |
+| `cmdlet(name, *args, timeout=None, **params)`      | `PSInvocationResult` | one cmdlet with bound parameters: `ps.cmdlet("Get-Item", Path="/opt")` |
+| `get_command(name)`                                | `CommandInfo`        | a command's parameters                                                 |
+| `get_ad_user(*, timeout=None, **params)`           | `PSInvocationResult` | `Get-ADUser`; needs the ActiveDirectory module                         |
+| `get_ad_group(*, timeout=None, **params)`          | `PSInvocationResult` | `Get-ADGroup`; needs the ActiveDirectory module                        |
+| `get_ad_computer(*, timeout=None, **params)`       | `PSInvocationResult` | `Get-ADComputer`; needs the ActiveDirectory module                     |
+| `get_mailbox(*, timeout=None, **params)`           | `PSInvocationResult` | `Get-Mailbox`; needs the Exchange module                               |
+| `get_az_vm(*, timeout=None, **params)`             | `PSInvocationResult` | `Get-AzVM`; needs the Az.Compute module                                |
+| `get_az_resource_group(*, timeout=None, **params)` | `PSInvocationResult` | `Get-AzResourceGroup`; needs the Az.Resources module                   |
 
 ## Building your own facade
 

@@ -1,15 +1,11 @@
 # Quick Start
 
-[Back to the README](../README.md) | **Next:** [Library & Pipeline](library-usage.md)
+[Back to the README](../README.md) | **Prev:** [Why pwshpy](why-pwshpy.md) | **Next:** [Library & Pipeline](library-usage.md)
 
-Install (see the [Installation guide](../INSTALL.md) for every method):
-
-```bash
-uv tool install pwshpy      # or: uvx pwshpy@latest --help  (no install)
-```
+[Install pwshpy](../INSTALL.md) first.
 
 Using Claude Code? pwshpy also ships a `using-pwsh` skill - install it with
-`/plugin marketplace add bitranox/pwshpy` then `/plugin install pwshpy`. Full details in
+`/plugin marketplace add bitranox/pwshpy` then `/plugin install pwshpy@pwshpy`. Full details in
 [The included Claude Code skill](#the-included-claude-code-skill) below.
 
 ## The CLI in 30 seconds
@@ -47,6 +43,82 @@ for proc in ps.get_process().where(lambda p: p.name == "python").take(5):
 - **[CLI Reference](cli-reference.md)** : the full command surface and configuration commands.
 - **[Porting from PowerShell](../COMMANDS.md)** : the cmdlet-by-cmdlet translation table.
 
+## More of the surface, in one line each
+
+Each of these is one call in Python and one command on the CLI. [COMMANDS.md](../COMMANDS.md) has the
+full cmdlet-by-cmdlet table.
+
+```bash
+# Get-WindowsImage without DISM, on any OS: the images inside a .wim (or a split .swm part)
+pwshpy get_windows_image install.wim --jsonl
+pwshpy get_windows_image install.wim --index 6
+
+# Invoke-CimMethod, read-only methods only: BitLocker status, TPM readiness (any other is refused)
+pwshpy invoke_cim_method Win32_EncryptableVolume GetConversionStatus \
+    --namespace root/cimv2/Security/MicrosoftVolumeEncryption --jsonl
+pwshpy invoke_cim_method Win32_Tpm IsReady --namespace root/cimv2/Security/MicrosoftTpm --jsonl
+
+# a Windows Update search that cannot hang: read-only, killed after --timeout (then exit 110)
+pwshpy get_windows_update --timeout 600 --jsonl
+
+# a scheduled task with a principal, a run level and triggers (Task Scheduler or systemd timers)
+pwshpy register_scheduled_task '\NightlyBackup' --program 'C:\Tools\backup.exe' \
+    --run-as local_system --run-level highest --daily 2026-11-01T03:00:00+01:00 --at-boot
+
+# New-ScheduledTaskSettingsSet: start on battery, stop after 72 hours, ignore a start while it runs
+pwshpy register_scheduled_task '\Repair' --program 'C:\Tools\repair.exe' \
+    --run-as local_system --run-level highest --allow-start-if-on-batteries \
+    --execution-time-limit 72:00:00 --multiple-instances ignorenew
+
+# Stop-Service -NoWait: issue the stop and return at once (typically StopPending)
+pwshpy stop_service --no-wait wuauserv
+
+# Start-Process -Wait: wait for the installer AND every process it started, kill the tree on timeout
+pwshpy exec --wait-tree --timeout 3600 -- setup.exe /quiet
+
+# whoami /user, read from the process token (never from USERNAME)
+pwshpy get_current_identity --jsonl
+
+# "not listed" must mean "does not exist": fail on a task it cannot read instead of skipping it
+pwshpy get_scheduled_task --strict --jsonl
+
+# [Environment]::GetFolderPath on any OS: the real Desktop, even when it was redirected to OneDrive
+pwshpy get_known_folder Desktop
+
+# a desktop shortcut whose arguments keep their quoting (Windows); the argv goes after --
+pwshpy new_shortcut 'C:\Users\alice\Desktop\Tool.lnk' --target 'C:\Tools\uv.exe' \
+    -- tool run --exclude-newer "7 days" mytool
+```
+
+The same in Python:
+
+```python
+from datetime import datetime, timedelta, timezone
+
+from pwshpy import BootTrigger, DailyTrigger, KnownFolder, OperationTimeoutError, TaskPrincipal, TaskSettings, ps
+
+images = ps.get_windows_image("install.wim").to_list()  # typed WindowsImage records
+ps.stop_service("wuauserv", wait=False)  # returns the state right after the stop
+try:
+    ps.exec(["setup.exe", "/quiet"], wait_tree=True, timeout=3600).check()
+except OperationTimeoutError as exc:  # the whole tree was killed
+    print(f"setup still running after {exc.timeout}s")
+ps.register_scheduled_task(
+    "\\NightlyBackup",
+    program="C:\\Tools\\backup.exe",
+    principal=TaskPrincipal.system(),  # SYSTEM, elevated
+    triggers=[DailyTrigger(at=datetime(2026, 11, 1, 3, tzinfo=timezone(timedelta(hours=1)))), BootTrigger()],
+    settings=TaskSettings(allow_start_if_on_batteries=True, execution_time_limit=timedelta(hours=4)),
+)
+desktop = ps.get_known_folder(KnownFolder.DESKTOP)  # a Path, or None when there is no such folder
+if desktop is not None:  # Windows: the arguments are an argv list, stored with their quoting intact
+    ps.new_shortcut(desktop / "Tool.lnk", target="C:\\Tools\\uv.exe", arguments=["tool", "run", "mytool"])
+```
+
+A script can branch on the exit code without parsing stderr, for example **77** for a declined
+elevation, **110** for a timeout and **13** (5 on Windows) for missing rights. The full table is in the
+[CLI Reference](cli-reference.md#exit-codes).
+
 ## The included Claude Code skill
 
 pwshpy ships a `using-pwsh` Claude Code skill so an AI agent reaches for pwshpy instead of writing,
@@ -55,7 +127,7 @@ project:
 
 ```bash
 /plugin marketplace add bitranox/pwshpy      # add this repo as a marketplace
-/plugin install pwshpy                        # install the plugin (the using-pwsh skill)
+/plugin install pwshpy@pwshpy                 # install the plugin (the using-pwsh skill)
 ```
 
 Then an agent asked to run a PowerShell command, port a `.ps1`, or list OS objects will use pwshpy -
@@ -68,6 +140,6 @@ mirrored in the central [bitranox-skills](https://github.com/bitranox/bitranox-s
 
 ```bash
 pwshpy info
-python -m pwshpy info
-uvx pwshpy info
+python -m pwshpy info    # in an environment that has pwshpy
+uvx pwshpy info          # without installing it
 ```

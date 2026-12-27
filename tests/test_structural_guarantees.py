@@ -1,4 +1,4 @@
-"""Lock the structural wins pwshpy has over PowerShell (see the README "Power Tools").
+"""Lock the structural wins pwshpy has over PowerShell (see docs/power-tools.md).
 
 These guard behaviors PowerShell gets wrong and pwshpy gets right by construction:
 single-item collection collapse (a one-element pipeline becomes a scalar in PS), the

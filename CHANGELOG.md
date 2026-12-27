@@ -12,6 +12,13 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ### Docs
 
+- The README is short: what pwshpy is for, a quick start and links. The long comparison with
+  PowerShell is on its own page, [docs/why-pwshpy.md](docs/why-pwshpy.md), and more examples are in the
+  Quick Start.
+- The installation page describes uv only, with one install line that brings its own Python 3.15 and
+  keeps out packages younger than 7 days.
+- CONFIG.md lists every logging setting with its default.
+- The security policy links GitHub's private vulnerability report.
 - The `using-pwsh` skill (plugin 1.25.1): `pwshpy pack --elevate`, the argument limit under Windows
   PowerShell 5.1, no key prompt at the end of an elevated run, and what exit code 77 leaves out.
 

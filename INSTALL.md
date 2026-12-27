@@ -1,203 +1,101 @@
-# Installation Guide
+# Installing pwshpy
 
-> The CLI stack uses `rich-click`, which bundles `rich` styling on top of click-style ergonomics.
+pwshpy runs on Windows, Linux and macOS with Python 3.10 or newer. Back to the [README](README.md).
 
-This guide collects every supported method to install `pwshpy`, including
-isolated environments and system package managers. Pick the option that matches your workflow.
+## Install or update uv
 
-pwshpy needs Python 3.10 or newer. `uv` fetches a matching Python itself when the machine has none.
-
-
-## We recommend `uv` to install the package
-
-### `uv` = Ultra-fast Python package manager
-
-> lightning-fast replacement for `pip`, `venv`, `pip-tools`, and `poetry`
-written in Rust, compatible with PEP 621 (`pyproject.toml`)
-
-### `uvx` = On-demand tool runner
-
-> runs tools temporarily in isolated environments without installing them globally
-
-
-## Install uv (if not already installed)
+uv installs pwshpy and the Python it needs. Install it first:
 
 ```bash
-# macOS/Linux
+# Linux and macOS
 curl -LsSf https://astral.sh/uv/install.sh | sh
-# Windows (PowerShell)
+```
+
+```powershell
+# Windows
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-## One-shot run via uvx (no install needed)
+You already have uv? Update it:
 
 ```bash
-uvx pwshpy@latest --help
+uv self update
 ```
 
-## Persistent install as CLI tool
+If that answers "Self-update is only available for uv binaries installed via the standalone
+installation scripts", a package manager installed uv. Update it there, for example with
+`brew upgrade uv` or `winget upgrade astral-sh.uv`.
+
+## Install pwshpy
+
+You do not need to install Python yourself, uv brings Python 3.15 along:
 
 ```bash
-# install the CLI tool (isolated environment, added to PATH)
-uv tool install pwshpy
-
-# upgrade to latest
-uv tool upgrade pwshpy
+uv tool install --managed-python --python 3.15 --compile-bytecode --exclude-newer "7 days" --exclude-newer-package "pwshpy=false" --exclude-newer-package "lib-cli-exit-tools=false" --exclude-newer-package "lib-layered-config=false" --exclude-newer-package "lib-log-rich=false" --exclude-newer-package "lib-registry=false" pwshpy
 ```
 
-## Install as project dependency
+This installs pwshpy in an environment of its own and adds one command, `pwshpy`. The options are
+there for a reason:
+
+- `--managed-python --python 3.15` takes uv's own Python 3.15, whatever Python the machine has.
+- `--exclude-newer "7 days"` is a cooldown. uv skips every release younger than 7 days, for all
+  packages pwshpy needs. That leaves time to find and remove a hijacked release before it reaches
+  you.
+- `--exclude-newer-package "NAME=false"` exempts pwshpy and the packages of the same author from the
+  cooldown. A new pwshpy can need a library release of the same day. Without the exemptions, uv
+  installs an older pwshpy without telling you.
+- `--compile-bytecode` compiles the Python files during the installation. pwshpy can relaunch itself
+  with admin rights. Without this option, root leaves files in your installation that you cannot
+  delete, and the next update or removal can fail with "Permission denied".
+
+If the shell does not find `pwshpy` afterwards, run this and open a new terminal:
 
 ```bash
-uv venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-uv pip install pwshpy
+uv tool update-shell
 ```
 
-## Optional extras
-
-Two features need extra dependencies. Add the extra in brackets to any install method above:
-
-```bash
-uv tool install "pwshpy[full]"        # or: uv pip install "pwshpy[full]", pip install "pwshpy[full]"
-uv tool install "pwshpy[journald]"
-```
-
-- `[full]` adds `pythonnet` and `clr-loader` for the .NET commands (`run`, `cmdlet`, `get_command`,
-  `get_ad_user` and the other module shortcuts), which host PowerShell 7.6 in-process. The machine
-  also needs the .NET 10 runtime and PowerShell 7.6 installed (or `PWSHPY_POWERSHELL_HOME` set to
-  the PowerShell directory). Without the extra, a .NET call fails with `FeatureUnavailableError`.
-- `[journald]` adds `systemd-python` for `get_win_event` on Linux. It builds a C extension, so it
-  needs `libsystemd-dev` (or your distribution's equivalent) and a C compiler. Without it,
-  `get_win_event` on Linux fails with `PlatformUnsupportedError`.
-
-## Verify installation
-
-After any install method, confirm the CLI is available:
+Check the installation:
 
 ```bash
 pwshpy --version
 ```
 
----
-
-## Installation via pip
+### Try it without installing
 
 ```bash
-# optional, install in a venv (recommended)
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-# install from PyPI
-pip install pwshpy
-# optional install from GitHub
-pip install "git+https://github.com/bitranox/pwshpy"
-# optional development install from local
-pip install -e ".[dev]"
-# optional install from local runtime only:
-pip install .
+uvx --managed-python --python 3.15 --exclude-newer "7 days" --exclude-newer-package "pwshpy=false" --exclude-newer-package "lib-cli-exit-tools=false" --exclude-newer-package "lib-layered-config=false" --exclude-newer-package "lib-log-rich=false" --exclude-newer-package "lib-registry=false" pwshpy@latest --help
 ```
 
-## Per-User Installation (No Virtualenv)
+## Extras
+
+Two features need more packages. Put the extra in brackets behind the name.
+
+**`[full]`: PowerShell cmdlets inside Python.** For the .NET commands (`run`, `cmdlet`,
+`get_command`, `get_ad_user` and the other module shortcuts):
 
 ```bash
-# install from PyPI
-pip install --user pwshpy
-# optional install from GitHub
-pip install --user "git+https://github.com/bitranox/pwshpy"
-# optional install from local
-pip install --user .
+uv tool install --managed-python --python 3.15 --compile-bytecode --exclude-newer "7 days" --exclude-newer-package "pwshpy=false" --exclude-newer-package "lib-cli-exit-tools=false" --exclude-newer-package "lib-layered-config=false" --exclude-newer-package "lib-log-rich=false" --exclude-newer-package "lib-registry=false" "pwshpy[full]"
 ```
 
-> Note: This respects PEP 668. Avoid using it on system Python builds marked as
-> "externally managed". Ensure `~/.local/bin` (POSIX) is on your PATH so the CLI is available.
+The machine also needs the .NET 10 runtime and PowerShell 7.6. If PowerShell is not found, set
+`PWSHPY_POWERSHELL_HOME` to its directory. Without the extra, these commands fail with
+`FeatureUnavailableError`.
 
-## pipx (Isolated CLI-Friendly Environment)
+**`[journald]`: the event log on Linux.** For `get_win_event`:
 
 ```bash
-# install pipx via pip
-python -m pip install pipx
-# optional install pipx via apt
-sudo apt install pipx
-# install via pipx from PyPI
-pipx install pwshpy
-# optional install via pipx from GitHub
-pipx install "git+https://github.com/bitranox/pwshpy"
-# optional install from local
-pipx install .
-pipx upgrade pwshpy
-# install from a Git tag (replace vX.Y.Z with a release tag)
-pipx install "git+https://github.com/bitranox/pwshpy@vX.Y.Z"
+uv tool install --managed-python --python 3.15 --compile-bytecode --exclude-newer "7 days" --exclude-newer-package "pwshpy=false" --exclude-newer-package "lib-cli-exit-tools=false" --exclude-newer-package "lib-layered-config=false" --exclude-newer-package "lib-log-rich=false" --exclude-newer-package "lib-registry=false" "pwshpy[journald]"
 ```
 
-## From Build Artifacts
+It is compiled during the installation, so the machine needs a C compiler, `pkg-config` and the
+systemd header files (`libsystemd-dev` on Debian and Ubuntu). Without the extra, `get_win_event` on
+Linux fails with `PlatformUnsupportedError`.
 
-```bash
-python -m build
-pip install dist/pwshpy-*.whl
-pip install dist/pwshpy-*.tar.gz   # sdist
-```
+For both, write `"pwshpy[full,journald]"`.
 
-## Poetry or PDM Managed Environments
+## Use it in your own project
 
-```bash
-# Poetry
-poetry add pwshpy     # as dependency
-poetry install                          # for local dev
-
-# PDM
-pdm add pwshpy
-pdm install
-```
-
-## Install Directly from Git
-
-```bash
-pip install "git+https://github.com/bitranox/pwshpy"
-```
-
-## System Package Managers (Optional Distribution Channels)
-
-- Use [fpm](https://fpm.readthedocs.io/) to repackage the Python wheel into `.deb` or `.rpm` for distribution via `apt` or `yum`/`dnf`.
-
-All methods register the `pwshpy` command on your PATH.
-
-## Why we recommend uv: supply-chain protection
-
-This repository commits a `uv.lock`. It pins every package the project needs, transitive
-dependencies included, to an exact version and to the hashes of that version's files. The
-`exclude-newer` setting under `[tool.uv]` in `pyproject.toml` adds a cooldown: uv leaves any
-third-party release younger than that out of the lock. The project's own packages, listed under
-`exclude-newer-package`, are exempt. An install from the lock (`uv sync --locked`, or a CI run started
-by hand) therefore never takes a hijacked third-party release that is pulled again within the
-cooldown, and a file whose hash does not match is refused. The nightly CI run is the exception: it
-resolves afresh with a shorter cooldown of 2 days, to find a breaking dependency release early.
-
-That protection stays in this repository. The installable package declares only lower bounds
-(`>=`) for its dependencies, so a plain `pip install` takes the newest release of every transitive
-dependency at the moment you run it. If one of them was hijacked an hour earlier, you get the
-hijacked version. `pipx install` and `uv tool install` without options do the same.
-
-To install the command line tool with a cooldown of your own, let uv skip any third-party release
-younger than 7 days, transitive ones included. pwshpy and its own libraries are exempt here: a new
-pwshpy can need a library release of the same day, and without the exemptions uv installs an older
-pwshpy without saying so.
-
-```bash
-uv tool install --exclude-newer "7 days" \
-    --exclude-newer-package pwshpy=false \
-    --exclude-newer-package lib-cli-exit-tools=false \
-    --exclude-newer-package lib-layered-config=false \
-    --exclude-newer-package lib-log-rich=false \
-    --exclude-newer-package lib-registry=false \
-    pwshpy
-```
-
-To run the exact tree of this repository's lock instead:
-
-```bash
-git clone https://github.com/bitranox/pwshpy.git && cd pwshpy && uv sync --locked && uv run pwshpy --help
-```
-
-If you depend on pwshpy in your own project, give that project the same cooldown (7 days here, as
-an example) and commit the `uv.lock` that `uv add pwshpy` writes:
+Give your project the same cooldown first. Add this to its `pyproject.toml`:
 
 ```toml
 [tool.uv]
@@ -211,3 +109,48 @@ lib-log-rich = false
 lib-registry = false
 ```
 
+Then add pwshpy, and commit the `uv.lock` that uv writes:
+
+```bash
+uv add pwshpy
+```
+
+The lock names the exact version and the hash of every package, so each later install takes the same
+files. pwshpy itself only names the lowest versions it works with. Without a cooldown or a lock, an
+install takes the newest release of every package at that moment.
+
+## Run it from the source code
+
+```bash
+git clone https://github.com/bitranox/pwshpy.git
+cd pwshpy
+uv sync --locked
+uv run pwshpy --help
+```
+
+This uses the exact versions from the `uv.lock` of this repository.
+
+## Update
+
+```bash
+uv tool upgrade pwshpy
+```
+
+The Python version, the extras and the cooldown you installed with are kept.
+
+If it says "Nothing to upgrade" although there is a newer release, or fails with "Permission denied",
+run the [install line](#install-pwshpy) again. It replaces the installation. When files in it belong
+to root, take them back first (Linux and macOS):
+
+```bash
+sudo chown -R "$(id -un)" "$(uv tool dir)/pwshpy"
+```
+
+## Uninstall
+
+```bash
+uv tool uninstall pwshpy
+```
+
+Configuration files stay in place. `pwshpy config` shows where each setting comes from, so look them
+up before you uninstall.

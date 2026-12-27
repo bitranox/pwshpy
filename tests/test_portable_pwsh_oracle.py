@@ -195,16 +195,11 @@ def test_listening_ports_cover_get_nettcpconnection() -> None:
 
 
 def test_uptime_matches_within_tolerance() -> None:
-    """pwshpy get_uptime matches (Now - LastBootUpTime) within a few seconds."""
+    """pwshpy get_uptime matches Get-Uptime within a few seconds."""
+    # Not Now - LastBootUpTime: that difference drifts from the running time on a host that has been
+    # up for weeks (13 s after 16 days measured), so it outgrows any fixed tolerance.
     ours = ps.get_uptime().uptime_seconds
-    theirs = cast(
-        "float",
-        _run_ps_json(
-            "[int64]((Get-Date).ToUniversalTime() - "
-            "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()).TotalSeconds "
-            "| ConvertTo-Json"
-        ),
-    )
+    theirs = cast("float", _run_ps_json("(Get-Uptime).TotalSeconds | ConvertTo-Json"))
     assert abs(ours - float(theirs)) <= 10.0
 
 

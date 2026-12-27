@@ -12,7 +12,8 @@ If you discover a security vulnerability in this project, please report it
 responsibly:
 
 1. **Do not** open a public GitHub issue for security vulnerabilities.
-2. Email the maintainer at the address given under `[project]` `authors` in
+2. Report it privately on GitHub: [Report a vulnerability](https://github.com/bitranox/pwshpy/security/advisories/new).
+   Or email the maintainer at the address given under `[project]` `authors` in
    [`pyproject.toml`](pyproject.toml).
 3. Include a description of the vulnerability, steps to reproduce, and any
    relevant logs or screenshots.

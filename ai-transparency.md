@@ -26,15 +26,19 @@ and own the result.
   keyring, POSIX ACLs) rather than a shelled-out impersonation; and the safety policy that mutating
   verbs are exercised on a disposable VM or a throwaway Linux box, never a machine anyone cares about.
   Where there were options, the human picked.
+- The rules for scripts that run as administrator or root were the human's decisions too: a refused
+  elevation exits with code 77; an elevated run of a script packed with `pwshpy pack` uses only
+  programs that the user and the administrators alone can change, ignores the caller's uv
+  configuration, and refuses network paths on Windows. The AI had measured the cases and laid out the options.
 - Shipping an AI-agent skill was the human's call: that the repo should carry a `using-pwsh` Claude
   Code skill so an agent reaches for pwshpy instead of writing or debugging PowerShell, how it should
   be delivered (the repo as its own plugin/marketplace, and mirrored into the separate bitranox-skills
   marketplace), and the skill's name and framing. The AI wrote the skill and the manifests to that
   brief.
-- The human reviewed and corrected the work at each step; what ships is what they signed off on.
-- Every commit went out under the human's name and authority. Seven commits made on 2026-10-23
-  (`313d46a` through `9938d65`) carry a `Co-Authored-By` line naming Claude; no other commit has an
-  AI co-author line. The human is responsible for what is published.
+- All code is always reviewed by hand. The human corrected the work at each step; what ships is what
+  they signed off on.
+- Every commit went out under the human's name and authority. The human is responsible for what is
+  published.
 
 ## Where the AI was used
 
@@ -57,13 +61,27 @@ the human directed and approved every action and owns the result.
 ## What's been checked, and what hasn't
 
 CI runs the gate every night on Ubuntu and Windows with CPython 3.10 through 3.15, and on macOS with
-the newest of them: `ruff`, `ruff format`, `pyright --strict` (zero errors), `import-linter` (the domain-is-pure, layer-order and
-library-never-imports-the-CLI contracts), `bandit`, `pip-audit`, and the `pytest` suite (over 5,000 tests, with an 80% coverage
-floor). Most native read commands are pinned by an oracle test that runs the equivalent real cmdlet
-(`Get-Service`, `Get-WinEvent`, `Get-CimInstance`, `Get-ScheduledTask`, `Get-LocalUser`, `Get-Acl`,
-...) and compares pwshpy's typed records against it on locale-invariant fields. `invoke_cim_method`,
-`get_hotfix`, `get_computer_info`, `get_net_adapter`, `get_net_ip_address` and
-`get_net_udp_endpoint` have no oracle test yet.
+the newest of them: `ruff`, `ruff format`, `pyright --strict` (zero errors), `import-linter` (the
+domain-is-pure, layer-order and library-never-imports-the-CLI contracts), `bandit`, `pip-audit`, and
+the `pytest` suite (over 5,000 tests, with an 80% coverage floor). It also builds the wheel, installs
+it with pipx and uv, and runs the Quickstart notebook. CodeQL scans the code once a week.
+
+End-to-end tests run the real program:
+
+- [tests/test_pack_e2e.py](tests/test_pack_e2e.py) packs scripts into one file, runs that file under a
+  real PowerShell and compares output, arguments and exit code. Part of it runs in CI on Windows,
+  Linux and macOS, all of it in `make test`.
+- [tests/test_pack_sh_e2e.py](tests/test_pack_sh_e2e.py) does the same for the `.sh` file under every
+  shell it finds on the machine. It runs in `make test` on Linux and macOS, not in CI.
+- [tests/test_native_error_cli_e2e.py](tests/test_native_error_cli_e2e.py) lets Linux refuse a read
+  and checks the exit code of the command. It runs in CI.
+
+The comparisons with real cmdlets are the `tests/test_*_pwsh_oracle.py` files. They need Windows with
+PowerShell and run in `make test` there, not in CI. Most native read commands are pinned by such an
+oracle test: it runs the equivalent real cmdlet (`Get-Service`, `Get-WinEvent`, `Get-CimInstance`,
+`Get-ScheduledTask`, `Get-LocalUser`, `Get-Acl`, ...) and compares pwshpy's typed records against it
+on locale-invariant fields. `invoke_cim_method`, `get_hotfix`, `get_computer_info`,
+`get_net_adapter`, `get_net_ip_address` and `get_net_udp_endpoint` have no oracle test yet.
 
 The cross-OS work was verified live on a real Linux box, not asserted: the systemd service and timer
 controllers on root scratch units, the credential round-trip against gnome-keyring, the POSIX ACL read

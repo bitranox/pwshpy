@@ -6,8 +6,9 @@ The `pwshpy` command covers most of the library, and a command has the name of i
 except these: `env` is `ps.environment()`, `get_content` is `ps.get_content_lines()`, `pack` and
 `unpack` are `ps.pack_script()` and `ps.unpack_script()`, and `is-elevated` is `ps.is_elevated()`.
 `get_credential`, `write_records`, `write_text_stream` and `require_elevation` exist only in the
-library. For a full cmdlet-by-cmdlet translation table (grouped by theme, Python API and CLI in
-separate columns), see [COMMANDS.md](../COMMANDS.md).
+library, and `ps.elevate()` is the global option `--elevate`. `info`, `logdemo` and the three
+`config` commands exist only on the command line. For a full cmdlet-by-cmdlet translation table
+(grouped by theme, Python API and CLI in separate columns), see [COMMANDS.md](../COMMANDS.md).
 
 ## Global options
 
@@ -114,7 +115,9 @@ exists, 1 when it does not; `-q` / `--quiet` prints nothing, so only the exit co
 
 `test_connection HOST [-p PORT]` opens a TCP connection (default port 443); it sends no ICMP ping, so
 a host that is up but does not listen on that port reads as unreachable. It exits 0 either way: read
-the record's `reachable` field, not the exit code.
+the record's `reachable` field, not the exit code. `--timeout S` bounds the attempt (default 5
+seconds); `-p` is short for `--port`. `resolve_dns_name NAME [--timeout S]` waits as long as the OS
+resolver does unless `--timeout` is given.
 
 `get_process` names a process as psutil does, so two Windows pseudo-processes differ from
 `Get-Process`: the memory compression store is `MemCompression` (`Get-Process`:
@@ -156,6 +159,14 @@ SYSTEM scheduled task those name the computer account (`DOMAIN\HOST$`) while the
 Match on `sid` (a SID on Windows, the effective uid as text on POSIX); `account`, `name` and `domain`
 are display only. `integrity_level` is the token's mandatory label (`Untrusted` to `System`, or
 `Protected`) on Windows and `null` on POSIX, where `is_system` and `elevated` both mean euid 0.
+
+`get_win_event LOG` streams the entries newest first, so `--jsonl | head` stays cheap. On Windows
+`LOG` is a channel (`System`, `Application`, `Security`). On Linux it is a systemd unit (`ssh` means
+`ssh.service`), and `System` or `*` reads the whole journal; without root or membership in
+`systemd-journal`, `adm` or `wheel` you see only your own entries. For the journal,
+install pwshpy with the `[journald]` extra, see the
+[install page](https://github.com/bitranox/pwshpy/blob/master/INSTALL.md); without that extra the
+command exits 1 with `PlatformUnsupportedError` on Linux.
 
 `get_scheduled_task [--folder PATH] [--strict]` skips what the caller cannot read and logs a
 warning naming it: on Windows a folder whose tasks or subfolders it may not list, or a protected or
@@ -199,9 +210,10 @@ in either mode, and a single field that cannot be read keeps its default in both
 
 `get_volume [--strict]` and `get_child_item PATH -r [--strict]` follow it too: a volume whose usage
 cannot be read, or a folder below PATH that cannot be listed (its own record is still listed), is
-skipped with a warning naming it, and `--strict` makes that an error. PATH itself must always be
-readable: when it does not exist or cannot be listed, the command exits 1, with or without `-r`. A
-Windows drive with no medium in it is left out of `get_volume` in both modes, without a warning.
+skipped with a warning naming it, and `--strict` makes that an error with the same exit codes. PATH
+itself must always be readable, with or without `-r`: the command exits 1 when it does not exist and
+13 (5 on Windows) when the caller may not list it. A Windows drive with no medium in it is left out
+of `get_volume` in both modes, without a warning.
 
 **Known folders** - `pwshpy get_known_folder FOLDER [--json]` prints one well-known folder, the path
 pwsh's `[Environment]::GetFolderPath` prints on the same machine: the Windows shell's known folder
@@ -221,6 +233,10 @@ with `PlatformUnsupportedError`. The per-OS rules are in
 **Windows only** - no honest Linux analog: `pwshpy get_item_property KEY` / `pwshpy registry_keys KEY`,
 `pwshpy get_cim_instance CLASS`, `pwshpy invoke_cim_method CLASS METHOD`, `pwshpy get_hotfix`,
 `pwshpy get_windows_update`, `pwshpy get_shortcut PATH`.
+
+`pwshpy get_cim_instance CLASS [--where W] [--namespace NS]` lists the instances of a WMI class.
+`--where` is a read-only WQL filter (`--where "DriveType = 3"`), and the default namespace is
+`root/cimv2`.
 
 `pwshpy invoke_cim_method CLASS METHOD [--where W] [--namespace NS] [--arg NAME=VALUE ...]` calls a
 read-only WMI method on each instance `--where` selects (a static method once, on the class) and
@@ -296,8 +312,28 @@ service in `StopPending`, and `stop_service` (with or without `--no-wait`) on on
 since the service control manager cannot take the control until it settles. If it does not settle in
 time the command exits 110 without having sent the control.
 
-On Linux, `add_acl_ace` takes a `user:NAME` / `group:NAME` trustee and the low 3 bits of `RIGHTS` as
-`rwx` (POSIX ACLs are allow-only, so `--deny` is rejected); `save_credential` needs an unlocked
+`set_service NAME STARTUP_TYPE` takes `Automatic`, `Manual`, `Disabled`, `Boot` or `System`, spelled
+exactly so. On Linux `Automatic` enables the unit and `Disabled` disables it; the other three exit 1
+with `NativeCallError`.
+
+`add_acl_ace PATH TRUSTEE RIGHTS [--deny]` adds an entry; `RIGHTS` is a decimal number, on Windows the
+access mask. `remove_acl_ace PATH TRUSTEE` removes the trustee's entries and `set_owner PATH OWNER`
+changes the owner. On Windows `TRUSTEE` and `OWNER` are a SID or an account name; on Linux `OWNER` is a
+user name or a uid.
+
+`new_local_user NAME [--password P] [--full-name F] [--description D] [--disabled]` creates an
+account. `--password` is part of the command line, which other accounts on the machine may be able to
+read while the command runs. On Linux `--full-name` becomes the account's comment field, and
+`--description` only when there is no full name. `new_local_group NAME [--description D]` creates a
+group; `add_local_group_member GROUP MEMBER` and `remove_local_group_member GROUP MEMBER` name the
+group first.
+
+`save_credential TARGET USERNAME` asks for the secret twice at a hidden prompt, and `delete_credential
+TARGET` removes the entry. `load_credential TARGET` exits 1 when nothing is stored under that name.
+
+On Linux, `add_acl_ace` takes a `user:NAME` / `group:NAME` trustee (a bare name is a user)
+and the low 3 bits of `RIGHTS` as `rwx` (POSIX ACLs are allow-only, so `--deny` is rejected);
+`save_credential` needs an unlocked
 desktop keyring (`load_credential TARGET` prints the record with its secret masked, with `--json` and
 `--jsonl` too); the local-account verbs drive shadow-utils (`useradd` / `usermod` / `groupadd` /
 `gpasswd` / ...) through a shell-free argv, the one documented subprocess exception (no stable native
@@ -308,8 +344,10 @@ account API), and a POSIX group has no description so `new_local_group`'s is ign
 attribute macOS does not offer.
 
 **Windows only** (no honest Linux analog): the registry verbs (`set_item_property`,
-`remove_item_property`, `new_registry_key`, `remove_registry_key`), `clear_event_log`,
-`new_shortcut`, and the destructive `restart_computer [--delay N] --yes` and
+`remove_item_property`, `new_registry_key`, `remove_registry_key KEY [-r]`, where `-r` /
+`--recursive` also removes the subkeys), `clear_event_log LOG [--backup PATH]`, where `--backup`
+exports the log to `PATH` before clearing it, `new_shortcut`, and the destructive
+`restart_computer [--delay N] --yes` and
 `stop_computer [--delay N] --yes`, which restart or shut the machine down after `N` seconds
 (default 0) and refuse to act without `--yes` (exit 1). Both close every running application without
 warning, so unsaved work is lost; only the library can leave that out (`force=False`). See
@@ -534,8 +572,11 @@ prompts a second time; a sudo that caches nothing (sudoers `timestamp_timeout=0`
 first check with the program their relaunch runs (`/bin/sh` for a `.sh`, the running `pwsh` for a
 `.ps1`).
 
-The `.NET` commands need the `[full]` extra (else a clear `FeatureUnavailableError`). `run` executes
-an arbitrary script; `cmdlet NAME -p KEY=VALUE` (`--param`) runs one cmdlet and binds each value as
+The `.NET` commands fail with a clear `FeatureUnavailableError` until you install pwshpy with the
+`[full]` extra, see the [install page](https://github.com/bitranox/pwshpy/blob/master/INSTALL.md).
+`get_command NAME` shows a cmdlet's parameters as a record, with `--json` / `--jsonl` like the native
+record commands. `run` executes an arbitrary script; `cmdlet NAME -p KEY=VALUE` (`--param`) runs one cmdlet
+and binds each value as
 a string, never as script text, so a switch or any other parameter that takes no string needs `run`
 instead (`run "Get-ChildItem C:\logs -Recurse"`); and the module shortcuts `get_ad_user` /
 `get_ad_group` / `get_ad_computer` / `get_mailbox` / `get_az_vm` / `get_az_resource_group` are
@@ -545,8 +586,11 @@ Azure long tail. Anything else is `pwshpy cmdlet Verb-Noun -p KEY=VALUE`.
 ## Exit codes
 
 The `pwshpy` command and the packed runners share one set of exit codes, so a caller can tell a
-refusal, a timeout and a missing tool from an ordinary failure without parsing stderr. Each error
-also writes one `ErrorName: message` line (or a `pwshpy: ...` line from a runner) to stderr.
+refusal, a timeout and a missing tool from an ordinary failure without parsing stderr. An error also
+writes one `ErrorName: message` line (a runner: a `pwshpy: ...` or `pwshpy pack: ...` line) to stderr;
+a usage error, or a refusal by the command itself (no `--yes`, no stored credential), is shown as
+`Error` with its
+message instead.
 
 | Code | Meaning | Raised by |
 |---|---|---|
@@ -627,6 +671,10 @@ named profile. On POSIX `--permissions` / `--no-permissions` turn mode setting o
 the configured setting, on when unset), and `--dir-mode` and `--file-mode` set the modes in octal
 (`750`, `0o640`); `--no-permissions` cannot be combined with either. On Windows the permission
 options do nothing.
+
+`config [--format human|json] [--section NAME] [--profile NAME]` prints the merged configuration
+(default `human`). `config-generate-examples --destination DIR` writes example files into `DIR` and
+keeps those already there unless `--force` is given.
 
 ```bash
 pwshpy info                     # package name, version, homepage and author

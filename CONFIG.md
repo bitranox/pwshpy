@@ -589,6 +589,59 @@ The file must exist and be readable; Click validates this before the command run
 
 The `defaultconfig.toml` and files in `defaultconfig.d/` (bundled with the package) provide baseline values. These serve as the fallback when no external configuration files are deployed.
 
+### Logging settings
+
+pwshpy itself has one group of settings, `[lib_log_rich]`. The comments in
+[`90-logging.toml`](https://github.com/bitranox/pwshpy/blob/master/src/pwshpy/adapters/config/defaultconfig.d/90-logging.toml)
+explain each key at length.
+
+| Key                       | Default                                 | Meaning                                                        |
+|---------------------------|-----------------------------------------|----------------------------------------------------------------|
+| `service`                 | `"pwshpy"`                              | Service name written into every record                         |
+| `environment`             | `"prod"`                                | Environment label in every record                              |
+| `console_level`           | `"INFO"`                                | Lowest level shown on the console                              |
+| `console_stream`          | `"stderr"`                              | Console target: `stdout`, `stderr`, `both` or `none`           |
+| `console_format_preset`   | `"short_loc"`                           | Line layout: `full`, `short`, `full_loc` or `short_loc`        |
+| `console_format_template` | `""`                                    | Own line layout; when set it replaces the preset               |
+| `console_theme`           | `"dark"`                                | Colours: `classic`, `dark`, `neon` or `pastel`                 |
+| `console_styles`          | `{}`                                    | Own Rich style per level                                       |
+| `force_color`             | `false`                                 | Colour even when the output is not a terminal                  |
+| `no_color`                | `false`                                 | No colour; wins over `force_color`                             |
+| `backend_level`           | `"WARNING"`                             | Lowest level sent to journald or the Windows Event Log         |
+| `enable_journald`         | `false`                                 | Send to systemd journald (Linux, needs the `[journald]` extra) |
+| `enable_eventlog`         | `false`                                 | Send to the Windows Event Log                                  |
+| `enable_graylog`          | `false`                                 | Send to Graylog                                                |
+| `graylog_endpoint`        | `[]`                                    | Graylog address as `["host", port]`                            |
+| `graylog_protocol`        | `"tcp"`                                 | `tcp` or `udp`                                                 |
+| `graylog_tls`             | `false`                                 | Encrypt the connection (`tcp` only)                            |
+| `graylog_level`           | `"WARNING"`                             | Lowest level sent to Graylog                                   |
+| `queue_enabled`           | `true`                                  | Hand records to a background thread                            |
+| `queue_maxsize`           | `2048`                                  | Records the queue holds                                        |
+| `queue_full_policy`       | `"block"`                               | On a full queue: `block` or `drop`                             |
+| `queue_put_timeout`       | `1.0`                                   | Seconds to wait for room in a full queue                       |
+| `queue_stop_timeout`      | `5.0`                                   | Seconds to wait for the queue to empty at exit                 |
+| `enable_ring_buffer`      | `true`                                  | Keep recent records in memory for a dump                       |
+| `ring_buffer_size`        | `25000`                                 | Records kept in memory                                         |
+| `ring_buffer_checkpoint`  | not set                                 | File the ring buffer is saved to                               |
+| `dump_format_preset`      | `"full"`                                | Line layout of a dump                                          |
+| `dump_format_template`    | `""`                                    | Own line layout of a dump                                      |
+| `scrub_patterns`          | values of `password`, `secret`, `token` | Fields whose values are masked                                 |
+| `rate_limit`              | `[]`                                    | `[events, seconds]`; empty means no limit                      |
+
+Limits on the size of one record, in `[lib_log_rich.payload_limits]`:
+
+| Key                       | Default | Meaning                                       |
+|---------------------------|---------|-----------------------------------------------|
+| `truncate_message`        | `true`  | Shorten a long message instead of refusing it |
+| `message_max_chars`       | `4096`  | Longest message                               |
+| `extra_max_keys`          | `25`    | Extra fields per record                       |
+| `extra_max_value_chars`   | `512`   | Longest extra value                           |
+| `extra_max_depth`         | `3`     | Nesting of extra values                       |
+| `extra_max_total_bytes`   | `8192`  | Size of all extra fields together             |
+| `context_max_keys`        | `20`    | Context fields per record                     |
+| `context_max_value_chars` | `256`   | Longest context value                         |
+| `stacktrace_max_frames`   | `10`    | Frames kept per stack trace                   |
+
 ---
 
 ## Customization Best Practices

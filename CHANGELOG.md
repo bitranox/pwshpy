@@ -6,6 +6,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-27
+
 ### Changed
 
 - Runtime floor raised: `lib_registry>=3.6.0` (Windows only).
